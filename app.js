@@ -1,9 +1,10 @@
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
 import { CONFIG } from "./config.js";
-import { ANIMALS, ENVIRONMENTS, VIBES, DECOR, animalSVG, sceneSVG, houseSVG } from "./art.js";
+import { ANIMALS, ENVIRONMENTS, VIBES, DECOR, animalSVG, sceneSVG, houseSVG, planetSVG, skyPhase } from "./art.js";
+import { activeSeason, seasonItem } from "./seasons.js";
 import { REGIONS, ANIMAL_INFO, lesson, dayNumber } from "./regions.js";
 const aLabel = k => (ANIMAL_INFO[k] || { label: "Buddy" }).label;
-const LESSON_PTS = 5;
+const LESSON_PTS = 5, WEEK_PTS = 15;
 
 const sb = createClient(CONFIG.url, CONFIG.anonKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
 const $ = s => document.querySelector(s);
@@ -13,15 +14,26 @@ const toast = (m) => { const t = $("#toast"); t.textContent = m; t.classList.add
 const LEVEL_SIZE = 150, STEP_PTS = { 1: 10, 2: 20, 3: 30 }, GOAL_BONUS = 30;
 const LEVEL_NAMES = ["Just arrived", "Settling in", "Finding my feet", "Getting cozy", "On a roll", "Blooming", "Thriving", "Glowing", "Legend in the making", "Fully me"];
 
-const S = { user: null, profile: null, cats: [], goals: [], steps: [], house: [], myRoomSpend: 0, friends: [], incoming: [], outgoing: [], feed: [], rooms: [], room: null, roomItems: [], roomMembers: [], tab: "home", edit: false, channel: null };
+const S = { user: null, profile: null, cats: [], goals: [], steps: [], weeks: [], house: [], qcat: null, myRoomSpend: 0, friends: [], incoming: [], outgoing: [], feed: [], rooms: [], room: null, roomItems: [], roomMembers: [], tab: "home", edit: false, channel: null };
 
 // ---------- scoring ----------
 function earned() {
   let e = 0;
   for (const s of S.steps) if (s.done) e += STEP_PTS[s.size] || 20;
   for (const g of S.goals) if (g.done) e += GOAL_BONUS;
-  return e + (S.profile?.lessons || 0) * LESSON_PTS;
+  return e + (S.profile?.lessons || 0) * LESSON_PTS + S.weeks.length * WEEK_PTS;
 }
+// free decorations: one per finished goal and one per level reached
+const freeEarned = () => S.goals.filter(g => g.done).length + (S.profile?.level || 1) - 1;
+const freeLeft = () => Math.max(0, freeEarned() - S.house.filter(i => i.cost === 0).length);
+function weekKey(d = new Date()) { const x = new Date(d); const day = (x.getDay() + 6) % 7; x.setDate(x.getDate() - day); return x.getFullYear() + "-" + String(x.getMonth() + 1).padStart(2, "0") + "-" + String(x.getDate()).padStart(2, "0"); }
+function weekStreak() {
+  const have = new Set(S.weeks.map(w => w.week)); let n = 0, d = new Date();
+  if (!have.has(weekKey(d))) d.setDate(d.getDate() - 7);
+  while (have.has(weekKey(d))) { n++; d.setDate(d.getDate() - 7); }
+  return n;
+}
+const goalPct = () => { const a = S.goals.length; return a ? Math.round(S.goals.filter(g => g.done).length / a * 100) : 0; };
 const spent = () => S.house.reduce((a, i) => a + i.cost, 0) + S.myRoomSpend;
 const balance = () => earned() - spent();
 const levelOf = e => Math.min(10, Math.floor(e / LEVEL_SIZE) + 1);
@@ -91,14 +103,16 @@ async function boot() {
 
 async function loadAll() {
   const me = S.user.id;
-  const [c, g, s, h, ri, f] = await Promise.all([
+  const [c, g, s, h, ri, f, wk] = await Promise.all([
     sb.from("categories").select("*").order("sort"),
     sb.from("goals").select("*").order("sort"),
     sb.from("steps").select("*").order("sort"),
     sb.from("house_items").select("*").eq("user_id", me).order("created_at"),
     sb.from("room_items").select("cost").eq("user_id", me),
     sb.from("friendships").select("*"),
+    sb.from("weeks").select("*").order("week", { ascending: false }),
   ]);
+  S.weeks = wk.data || [];
   S.cats = c.data || []; S.goals = g.data || []; S.steps = s.data || []; S.house = h.data || [];
   S.myRoomSpend = (ri.data || []).reduce((a, i) => a + i.cost, 0);
   const fr = f.data || [];
@@ -124,7 +138,7 @@ async function syncLevel() {
     const up = lv > S.profile.level;
     S.profile.earned = e; S.profile.level = lv;
     await sb.from("profiles").update({ earned: e, level: lv, last_active: new Date().toISOString() }).eq("id", S.user.id);
-    if (up) { celebrate(`Level ${lv}! Your house grew 🏡`); log("level", `reached level ${lv}: ${LEVEL_NAMES[lv - 1]}`); }
+    if (up) { celebrate(`Level ${lv}! Your house grew 🏡 Free decoration unlocked 🎁`); log("level", `reached level ${lv}: ${LEVEL_NAMES[lv - 1]}`); }
   }
 }
 const log = (kind, text, room_id = null) => sb.from("activity").insert({ user_id: S.user.id, kind, text, room_id }).then(() => {});
@@ -196,18 +210,221 @@ async function finishOnboarding(d, catEmoji) {
   celebrate(`Welcome home, ${d.display_name}! Add a few steps to your goals to start earning ✨`);
 }
 
+
 // ---------- shell ----------
-const TABS = [["home", "🏡", "Home"], ["goals", "🎯", "Goals"], ["buddies", "💛", "Buddies"], ["room", "🛋️", "Room"]];
+const TABS = [["home", "🪐", "Home"], ["quests", "🎯", "Quests"], ["week", "📅", "Week"], ["buddies", "💛", "Buddies"], ["room", "🛋️", "Room"]];
 function renderShell() {
   applyTheme(S.profile);
-  app.innerHTML = `<header class="top"><div class="who">${animalSVG(S.profile.animal, { mood: mood() })}<div><b>${esc(S.profile.animal_name)}</b><small>Lv ${S.profile.level} · ${LEVEL_NAMES[S.profile.level - 1]}</small></div></div>
-    <div class="coins" aria-label="${balance()} soles to spend">🪙 <b>${balance()}</b></div></header>
+  const p = S.profile, e = earned(), into = e - (p.level - 1) * LEVEL_SIZE, pct = p.level >= 10 ? 100 : Math.round(into / LEVEL_SIZE * 100);
+  app.innerHTML = `<header class="top"><div class="toprow"><div class="who">${animalSVG(p.animal, { mood: mood() })}<div><b>${esc(p.animal_name)}</b><small>Lv ${p.level} · ${LEVEL_NAMES[p.level - 1]}</small></div></div>
+    <div class="stats"><span class="chip2" title="Soles to spend">🪙 <b class="bal">${balance()}</b></span><span class="chip2" title="Goals complete">🎯 ${goalPct()}%</span><span class="chip2" title="Weekly check-in streak">🔥 ${weekStreak()}</span></div></div>
+    <div class="bar thin" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Progress to level ${Math.min(10, p.level + 1)}"><i style="width:${pct}%"></i></div></header>
     <div id="view"></div>
-    <nav class="tabs" role="tablist">${TABS.map(([k, e, n]) => `<button role="tab" aria-selected="${S.tab === k}" data-tab="${k}">${e}<span>${n}</span>${k === "buddies" && S.incoming.length ? `<i class="badge">${S.incoming.length}</i>` : ""}</button>`).join("")}</nav>`;
-  app.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { S.tab = b.dataset.tab; S.edit = false; renderShell(); });
-  ({ home: renderHome, goals: renderGoals, buddies: renderBuddies, room: renderRoom })[S.tab]();
+    <nav class="tabs" role="tablist">${TABS.map(([k, ic, n]) => `<button role="tab" aria-selected="${S.tab === k}" data-tab="${k}">${ic}<span>${n}</span>${k === "buddies" && S.incoming.length ? `<i class="badge">${S.incoming.length}</i>` : ""}</button>`).join("")}</nav>`;
+  app.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { if (S.tab === b.dataset.tab && b.dataset.tab === "quests") S.qcat = null; S.tab = b.dataset.tab; S.edit = false; renderShell(); scrollTo(0, 0); });
+  ({ home: renderHome, quests: renderQuests, week: renderWeek, buddies: renderBuddies, room: renderRoom })[S.tab]();
 }
-const refreshTop = () => { const c = $(".coins b"); if (c) c.textContent = balance(); };
+const refreshTop = () => { const c = $(".bal"); if (c) c.textContent = balance(); };
+
+// ---------- planet ----------
+function planetHTML({ id, scene, vibe, level, items, animal, sad, editable, season }) {
+  const fx = season ? Array.from({ length: 7 }, (_, i) => `<span class="fx" style="left:${8 + i * 13}%;animation-delay:${i * 1.3}s;animation-duration:${9 + (i % 3) * 2}s">${season.fx[i % season.fx.length]}</span>`).join("") : "";
+  const lights = season?.lights ? `<svg class="lights" viewBox="0 0 100 20" aria-hidden="true"><path d="M2 4 Q50 22 98 4" stroke="#3B2A3F" stroke-width=".8" fill="none"/>${Array.from({ length: 9 }, (_, i) => { const x = 6 + i * 11, y = 4 + 14 * (1 - Math.pow((x - 50) / 48, 2)) * .62; return `<circle cx="${x}" cy="${y + 1.5}" r="2" fill="${["#FF4FA3", "#FFB400", "#29D3C2", "#8C5BFF"][i % 4]}"/>`; }).join("")}</svg>` : "";
+  return `<div class="planet" id="${id}">${planetSVG(scene, vibe)}${fx}
+    <div class="phouse">${houseSVG(level, skyPhase(new Date().getHours(), vibe) === "night" ? "night" : vibe)}${lights}</div>
+    <div class="ppet">${animalSVG(animal, { mood: sad ? "sad" : "happy" })}</div>
+    ${items.map(it => `<button class="deco ${editable ? "drag" : ""}" data-id="${it.id}" style="left:${it.x}%;top:${it.y}%" aria-label="${esc(decoName(it.item))}">${it.item}</button>`).join("")}
+  </div>`;
+}
+
+// ---------- home ----------
+function renderHome() {
+  const p = S.profile, season = activeSeason(), free = freeLeft();
+  const focus = S.goals.filter(g => g.focus && !g.done);
+  const focusIds = new Set(focus.map(g => g.id));
+  const next = S.steps.filter(s => !s.done && !focusIds.has(s.goal_id)).slice(0, 3);
+  $("#view").innerHTML = `<section class="pad">
+    ${planetHTML({ id: "homeP", scene: p.environment, vibe: p.vibe, level: p.level, items: S.house, animal: p.animal, sad: mood() === "sad", editable: S.edit, season })}
+    <div class="row2 tight"><button class="btn" id="shop">🎨 Decorate${free ? ` <i class="pill">${free} free</i>` : ""}</button><button class="btn ghost" id="editT">${S.edit ? "✓ Done" : "✋ Move things"}</button></div>
+    ${season ? `<p class="banner">${season.emoji} <b>${esc(season.name)}</b> · limited items for ${season.daysLeft} more day${season.daysLeft > 1 ? "s" : ""}</p>` : ""}
+    ${mood() === "sad" ? `<p class="banner soft">🥺 ${esc(p.animal_name)} misses you. One tiny step cheers them right up.</p>` : ""}
+    <h3>Today</h3>
+    ${lessonCard()}
+    <div class="card list"><div class="lh2"><b>⭐ Focus goals</b><small>${focus.length}/3</small></div>
+      ${focus.length ? focus.map(g => { const s = S.steps.find(x => x.goal_id === g.id && !x.done); return `<div class="fgoal"><b>${esc(g.title)}</b>${s ? stepRow(s) : `<p class="small">No open steps. <button class="link" data-gotogoal="${g.id}">Add one</button></p>`}</div>`; }).join("") : `<p class="small">Tap ☆ on up to 3 goals in Quests to keep them here.</p>`}
+    </div>
+    <div class="card list"><div class="lh2"><b>Up next</b><button class="link" data-tabgo="quests">All quests ›</button></div>
+      ${next.length ? next.map(stepRow).join("") : `<p class="small">No open steps. Add some in Quests 🎯</p>`}</div>
+  </section>`;
+  $("#shop").onclick = () => openShop("house");
+  $("#editT").onclick = () => { S.edit = !S.edit; renderShell(); };
+  app.querySelectorAll("[data-tabgo]").forEach(b => b.onclick = () => { S.tab = b.dataset.tabgo; renderShell(); });
+  app.querySelectorAll("[data-gotogoal]").forEach(b => b.onclick = () => { const g = S.goals.find(x => x.id === b.dataset.gotogoal); S.tab = "quests"; S.qcat = g.category_id || ""; renderShell(); });
+  makeDraggable($("#homeP"), async (id, x, y) => {
+    const it = S.house.find(i => i.id === id); Object.assign(it, { x, y });
+    await sb.from("house_items").update({ x, y }).eq("id", id);
+  }, id => {
+    const it = S.house.find(i => i.id === id);
+    sheet(`<h3>${it.item} ${esc(decoName(it.item))}</h3><p>${it.cost ? `Put it away? You'll get your ${it.cost} soles back.` : "Put it away? You'll get your free pick back."}</p><div class="row2"><button class="btn ghost" data-close>Keep it</button><button class="btn" id="putAway">Put away</button></div>`, s => {
+      s.querySelector("#putAway").onclick = async () => { await sb.from("house_items").delete().eq("id", id); S.house = S.house.filter(i => i.id !== id); closeSheet(); renderShell(); };
+    });
+  });
+  bindSteps(); bindLesson();
+}
+
+// ---------- daily lesson (closable) ----------
+let lessonOffset = 0;
+const lessonKey = () => "mp-lesson-" + dayNumber();
+function lessonCard() {
+  const p = S.profile, r = REGIONS[p.region] || REGIONS.andes, loc = !!(p.learn_local && r.factsLocal);
+  const today = dayNumber(), learned = p.lesson_day === String(today);
+  let closed = false; try { closed = localStorage.getItem(lessonKey()) === "closed"; } catch (e) {}
+  const title = loc ? `${esc(p.animal_name)} te enseña` : `${esc(p.animal_name)}'s lesson`;
+  if (closed) return `<button class="card lesson mini" id="lessonOpen" aria-expanded="false">${animalSVG(p.animal)}<span><b>${title}</b><small>${learned ? "✓ Learned today" : "Tap to open"}</small></span><i class="chev">⌄</i></button>`;
+  const l = lesson(p.region, p.animal, today + lessonOffset, loc), hi = loc ? r.hello[0] : r.hello[1];
+  const body = l.kind === "word" ? `<div class="word"><b>${esc(l.word)}</b><span>${esc(l.meaning)}</span></div><p class="small">${esc(r.lang || "")} word of the day</p>`
+    : `<p class="fact">${l.kind === "animal" ? "🐾 " : r.flag + " "}${esc(l.text)}</p>`;
+  return `<div class="card lesson"><div class="lh">${animalSVG(p.animal)}<div><b>${esc(hi)} ${title}</b><small>${r.flag} ${esc(r.name)}</small></div><button class="x2" id="lessonClose" aria-label="Close lesson">✕</button></div>${body}
+    <div class="row2 tight"><button class="btn sm" id="learned" ${learned ? "disabled" : ""}>${learned ? "✓ Learned" : `I learned it +${LESSON_PTS}`}</button><button class="btn ghost sm" id="another">Another</button></div>
+    ${r.factsLocal ? `<label class="check sm"><input type="checkbox" id="locT" ${loc ? "checked" : ""}> Learn in ${esc(r.lang)}</label>` : ""}</div>`;
+}
+function bindLesson() {
+  const redraw = () => { const c = $(".lesson"); if (c) { c.outerHTML = lessonCard(); bindLesson(); } };
+  const o = $("#lessonOpen"); if (o) o.onclick = () => { try { localStorage.removeItem(lessonKey()); } catch (e) {} redraw(); };
+  const c = $("#lessonClose"); if (c) c.onclick = () => { try { localStorage.setItem(lessonKey(), "closed"); } catch (e) {} redraw(); };
+  const a = $("#another"); if (a) a.onclick = () => { lessonOffset++; redraw(); };
+  const l = $("#learned"); if (l) l.onclick = async () => {
+    S.profile.lessons = (S.profile.lessons || 0) + 1; S.profile.lesson_day = String(dayNumber());
+    await sb.from("profiles").update({ lessons: S.profile.lessons, lesson_day: S.profile.lesson_day }).eq("id", S.user.id);
+    try { localStorage.setItem(lessonKey(), "closed"); } catch (e) {}
+    toast(`+${LESSON_PTS} soles. ${REGIONS[S.profile.region]?.cheer?.[S.profile.learn_local ? 0 : 1] || "Nice!"}`); await syncLevel(); renderShell();
+  };
+  const t = $("#locT"); if (t) t.onchange = async () => { S.profile.learn_local = t.checked; await sb.from("profiles").update({ learn_local: t.checked }).eq("id", S.user.id); redraw(); };
+}
+
+// ---------- quests ----------
+const ring = (pct, color) => `<svg class="ring" viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="15" fill="none" stroke="rgba(0,0,0,.08)" stroke-width="4"/><circle cx="18" cy="18" r="15" fill="none" stroke="${color}" stroke-width="4" stroke-linecap="round" stroke-dasharray="${(pct * 94.2 / 100).toFixed(1)} 94.2" transform="rotate(-90 18 18)"/></svg>`;
+function catsList() {
+  const cats = [...S.cats].sort((a, b) => a.sort - b.sort);
+  if (S.goals.some(g => !g.category_id)) cats.push({ id: "", name: "Other", emoji: "⭐", color: "#999" });
+  return cats;
+}
+function renderQuests() {
+  const cats = catsList();
+  if (S.qcat === null) {
+    $("#view").innerHTML = `<section class="pad"><h2>Quests</h2><p class="sub">Tap an area to see its goals.</p><div class="qgrid">${cats.map(c => {
+      const gs = S.goals.filter(g => (g.category_id || "") === c.id), st = S.steps.filter(s => gs.some(g => g.id === s.goal_id)), d = st.filter(s => s.done).length;
+      const pct = st.length ? Math.round(d / st.length * 100) : 0, nx = st.find(s => !s.done);
+      return `<button class="qc" style="--c:${esc(c.color)}" data-qc="${c.id}"><div class="qtop"><span class="qi">${esc(c.emoji)}</span>${ring(pct, c.color)}</div><b>${esc(c.name)}${gs.some(g => g.focus && !g.done) ? " ⭐" : ""}</b><small>${gs.length} goal${gs.length === 1 ? "" : "s"} · ${d}/${st.length} steps</small>${nx ? `<span class="qn">Next: ${esc(nx.text)}</span>` : ""}</button>`;
+    }).join("")}<button class="qc add" id="addCat"><span class="qi">＋</span><b>New area</b></button></div>
+    <p class="small">🔒 Your goals are private. Buddies only see when you finish one.</p></section>`;
+    app.querySelectorAll("[data-qc]").forEach(b => b.onclick = () => { S.qcat = b.dataset.qc; renderShell(); });
+    $("#addCat").onclick = addCatSheet;
+    return;
+  }
+  const c = cats.find(x => x.id === S.qcat) || cats[0]; if (!c) { S.qcat = null; return renderQuests(); }
+  const gs = S.goals.filter(g => (g.category_id || "") === c.id);
+  $("#view").innerHTML = `<section class="pad"><button class="link back" id="qback">‹ All quests</button>
+    <div class="chips scroll">${cats.map(x => `<button class="chip ${x.id === c.id ? "on" : ""}" data-qtab="${x.id}">${esc(x.emoji)} ${esc(x.name)}</button>`).join("")}</div>
+    <div class="cat" style="--c:${esc(c.color)}"><div class="cath"><span>${esc(c.emoji)} ${esc(c.name)}</span><button class="link" data-addgoal="${c.id}">＋ Goal</button></div>
+    ${gs.length ? gs.map(goalBlock).join("") : `<p class="small">No goals here yet.</p>`}</div></section>`;
+  $("#qback").onclick = () => { S.qcat = null; renderShell(); };
+  app.querySelectorAll("[data-qtab]").forEach(b => b.onclick = () => { S.qcat = b.dataset.qtab; renderShell(); });
+  bindGoalBlocks();
+}
+function goalBlock(g) {
+  const st = S.steps.filter(s => s.goal_id === g.id), d = st.filter(s => s.done).length;
+  return `<div class="goal ${g.done ? "done" : ""}"><div class="gh"><button class="star" data-star="${g.id}" aria-pressed="${!!g.focus}" aria-label="${g.focus ? "Remove from" : "Add to"} focus goals">${g.focus ? "⭐" : "☆"}</button><b>${g.private ? "🔒 " : ""}${esc(g.title)}</b><button class="link" data-editgoal="${g.id}" aria-label="Edit ${esc(g.title)}">Edit</button></div>
+    ${g.why ? `<p class="why">${esc(g.why)}</p>` : ""}<div class="bar sm"><i style="width:${st.length ? d / st.length * 100 : 0}%"></i></div>
+    ${g.done ? `<p class="small">✅ Goal complete · free decoration earned 🎁</p>` : ""}
+    ${st.map(stepRow).join("")}
+    <form class="addstep" data-addstep="${g.id}"><input maxlength="100" placeholder="Add a step…" aria-label="New step for ${esc(g.title)}"><select aria-label="Step size"><option value="1">Small +10</option><option value="2" selected>Medium +20</option><option value="3">Big +30</option></select><button class="btn sm" aria-label="Add step">＋</button></form></div>`;
+}
+function bindGoalBlocks() {
+  bindSteps();
+  app.querySelectorAll("[data-star]").forEach(b => b.onclick = async () => {
+    const g = S.goals.find(x => x.id === b.dataset.star), on = !g.focus;
+    if (on && S.goals.filter(x => x.focus && !x.done).length >= 3) return toast("You can focus on 3 goals at a time. Un-star one first.");
+    g.focus = on; await sb.from("goals").update({ focus: on }).eq("id", g.id); renderShell();
+  });
+  app.querySelectorAll("[data-addstep]").forEach(f => f.onsubmit = async e => {
+    e.preventDefault(); const t = f.querySelector("input").value.trim(); if (!t) return;
+    const gid = f.dataset.addstep, size = +f.querySelector("select").value;
+    const { data } = await sb.from("steps").insert({ goal_id: gid, user_id: S.user.id, text: t, size, sort: S.steps.filter(x => x.goal_id === gid).length }).select().single();
+    if (data) { S.steps.push(data); const g = S.goals.find(x => x.id === gid); if (g.done) { g.done = false; await sb.from("goals").update({ done: false, done_at: null }).eq("id", gid); await syncLevel(); } renderShell(); const i = document.querySelector(`[data-addstep="${gid}"] input`); if (i) i.focus(); }
+  });
+  app.querySelectorAll("[data-addgoal]").forEach(b => b.onclick = () => editGoal(null, b.dataset.addgoal || null));
+  app.querySelectorAll("[data-editgoal]").forEach(b => b.onclick = () => editGoal(b.dataset.editgoal));
+}
+function addCatSheet() {
+  sheet(`<h3>New area</h3><form id="cf"><input id="cn" maxlength="24" placeholder="e.g. Music" required><input id="ce" maxlength="4" placeholder="Emoji (optional)"><button class="btn wide">Add</button></form>`, s => {
+    s.querySelector("#cf").onsubmit = async e => {
+      e.preventDefault();
+      const cols = ["#FF7A59", "#5B8DEF", "#8C5BFF", "#FFB400", "#FF4FA3", "#2FBF71", "#29B6D3"];
+      const { data } = await sb.from("categories").insert({ user_id: S.user.id, name: s.querySelector("#cn").value.trim(), emoji: s.querySelector("#ce").value.trim() || "⭐", color: cols[S.cats.length % cols.length], sort: S.cats.length }).select().single();
+      if (data) S.cats.push(data); closeSheet(); renderShell();
+    };
+  });
+}
+
+// ---------- week ----------
+const MOODS = ["😞", "😐", "🙂", "😄", "🤩"];
+function renderWeek() {
+  const wk = weekKey(), mine = S.weeks.find(w => w.week === wk), streak = weekStreak();
+  const wins = [
+    ...S.steps.filter(s => s.done && s.done_at).map(s => ({ t: s.done_at, ic: "✅", text: s.text })),
+    ...S.goals.filter(g => g.done && g.done_at).map(g => ({ t: g.done_at, ic: "🎉", text: `Finished: ${g.title}` })),
+    ...S.weeks.map(w => ({ t: w.created_at, ic: "📅", text: `Weekly check-in ${w.mood || ""}` })),
+  ].sort((a, b) => new Date(b.t) - new Date(a.t)).slice(0, 30);
+  $("#view").innerHTML = `<section class="pad"><h2>This week</h2>
+    <div class="card streak"><span class="big2">🔥 ${streak}</span><div><b>week streak</b><small>${mine ? "Checked in this week. See you next Sunday!" : `Check in this week for +${WEEK_PTS} soles`}</small></div></div>
+    <form class="card" id="wkF"><h3 style="margin-top:0">${mine ? "Your check-in" : "Weekly check-in"}</h3>
+      <p class="lbl">How was your week?</p><div class="moods" role="radiogroup" aria-label="Mood">${MOODS.map(m => `<button type="button" class="moodb ${mine?.mood === m ? "on" : ""}" data-mood="${m}" role="radio" aria-checked="${mine?.mood === m}">${m}</button>`).join("")}</div>
+      <label class="lbl" for="wh">Highlight</label><input id="wh" maxlength="140" value="${esc(mine?.highlight || "")}" placeholder="Best thing that happened">
+      <label class="lbl" for="wd">What was hard</label><input id="wd" maxlength="140" value="${esc(mine?.hard || "")}" placeholder="It's okay, just name it">
+      <label class="lbl" for="wn">Top 3 for next week</label><textarea id="wn" rows="3" maxlength="300" placeholder="1. \n2. \n3. ">${esc(mine?.next || "")}</textarea>
+      <button class="btn wide">${mine ? "Update" : `Save check-in +${WEEK_PTS}`}</button></form>
+    <h3>Wins wall 🏆</h3>${wins.length ? `<div class="card list">${wins.map(w => `<div class="win"><span>${w.ic}</span><p>${esc(w.text)}<small>${ago(w.t)}</small></p></div>`).join("")}</div>` : `<p class="small">Every step you tick lands here.</p>`}
+  </section>`;
+  let mood = mine?.mood || "";
+  app.querySelectorAll("[data-mood]").forEach(b => b.onclick = () => { mood = b.dataset.mood; app.querySelectorAll("[data-mood]").forEach(x => { x.classList.toggle("on", x === b); x.setAttribute("aria-checked", x === b); }); });
+  $("#wkF").onsubmit = async e => {
+    e.preventDefault(); if (!mood) return toast("Pick a mood first");
+    const row = { user_id: S.user.id, week: wk, mood, highlight: $("#wh").value.trim(), hard: $("#wd").value.trim(), next: $("#wn").value.trim() };
+    const { error } = await sb.from("weeks").upsert(row);
+    if (error) return toast("Couldn't save. Try again.");
+    if (!mine) { S.weeks.unshift({ ...row, created_at: new Date().toISOString() }); log("week", `did their weekly check-in ${mood}`); celebrate(`Check-in saved! +${WEEK_PTS} 🔥`); await syncLevel(); }
+    else { Object.assign(mine, row); toast("Updated"); }
+    renderShell();
+  };
+}
+
+// ---------- decorate catalog ----------
+function openShop(where) {
+  const cb = typeof where === "function" ? where : null, isHouse = !cb;
+  const season = activeSeason(), b = balance(), free = isHouse ? freeLeft() : 0;
+  const tabs = [...(free ? [["free", `🎁 Free picks (${free})`]] : []), ...(season ? [["limited", `${season.emoji} Limited`]] : []), ["cozy", "🪴 Under 20"], ["fancy", "🌈 20 and up"]];
+  let cur = tabs[0][0];
+  const items = k => k === "free" ? DECOR.map(d => [...d, 0]) : k === "limited" ? season.items.map(i => [i[0], i[1], i[2], i[2]]) : DECOR.filter(d => k === "cozy" ? d[2] < 20 : d[2] >= 20).map(d => [...d, d[2]]);
+  const draw = s => {
+    s.querySelector(".shopbody").innerHTML = `<div class="carousel">${items(cur).map(([e, n, , price]) => `<button class="item" data-buy="${e}" data-cost="${price}" ${price > b ? "disabled" : ""} aria-label="${esc(n)}, ${price ? price + " soles" : "free"}"><span>${e}</span><small>${esc(n)}</small><b>${price ? "🪙 " + price : "Free"}</b></button>`).join("")}</div>
+      ${cur === "limited" ? `<p class="small">${esc(season.name)} items are only here for ${season.daysLeft} more day${season.daysLeft > 1 ? "s" : ""}. Yours to keep after.</p>` : cur === "free" ? `<p class="small">You get a free pick for every goal you finish and every level you reach.</p>` : ""}`;
+    s.querySelectorAll("[data-shop]").forEach(x => { x.classList.toggle("on", x.dataset.shop === cur); x.setAttribute("aria-selected", x.dataset.shop === cur); });
+    s.querySelectorAll("[data-buy]").forEach(x => x.onclick = () => { closeSheet(); cb ? cb(x.dataset.buy, +x.dataset.cost) : place(x.dataset.buy, +x.dataset.cost); });
+  };
+  sheet(`<h3>${isHouse ? "Decorate your planet" : "Add to the room"}</h3><p class="small">🪙 ${b} soles${free ? ` · 🎁 ${free} free pick${free > 1 ? "s" : ""}` : ""}</p>
+    <div class="chips scroll" role="tablist">${tabs.map(([k, n]) => `<button class="chip" role="tab" data-shop="${k}">${n}</button>`).join("")}</div><div class="shopbody"></div>`, s => {
+    s.querySelectorAll("[data-shop]").forEach(x => x.onclick = () => { cur = x.dataset.shop; draw(s); });
+    draw(s);
+  });
+}
+async function place(emoji, cost) {
+  {
+    const { data, error } = await sb.from("house_items").insert({ user_id: S.user.id, item: emoji, cost, x: 30 + Math.random() * 40, y: 66 + Math.random() * 10 }).select().single();
+    if (error) return toast("Couldn't place it. Try again.");
+    S.house.push(data); S.edit = true; renderShell(); toast(`${decoName(emoji)} placed! Drag it where you like.`);
+  }
+}
 
 // ---------- scene ----------
 function sceneHTML({ env, vibe, level, items, animals, editable, id }) {
@@ -239,60 +456,6 @@ function makeDraggable(sceneEl, onMove, onTap) {
   });
 }
 
-// ---------- home ----------
-function renderHome() {
-  const p = S.profile, e = earned(), into = e - (p.level - 1) * LEVEL_SIZE, pct = p.level >= 10 ? 100 : Math.round(into / LEVEL_SIZE * 100);
-  const next = S.steps.filter(s => !s.done).slice(0, 3);
-  $("#view").innerHTML = `<section class="pad">
-    ${sceneHTML({ id: "homeScene", env: p.environment, vibe: p.vibe, level: p.level, editable: S.edit, items: S.house, animals: [{ kind: p.animal, x: 18, mood: mood() }] })}
-    <div class="bar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Progress to next level"><i style="width:${pct}%"></i></div>
-    <p class="small">${p.level >= 10 ? "Max level. Your house is complete 🌈" : `${LEVEL_SIZE - into} more soles to level ${p.level + 1}. Your house grows every level.`}</p>
-    <div class="row2"><button class="btn" id="shop">🛍️ Decorate</button><button class="btn ghost" id="editT">${S.edit ? "✓ Done moving" : "✋ Move things"}</button></div>
-    ${mood() === "sad" ? `<p class="card note">🥺 ${esc(p.animal_name)} misses you. One tiny step cheers them right up.</p>` : ""}
-    ${lessonCard()}
-    <h3>Up next</h3>${next.length ? next.map(stepRow).join("") : `<p class="card note">No open steps. Add some in Goals 🎯</p>`}
-  </section>`;
-  $("#shop").onclick = () => openShop(async (emoji, cost) => {
-    const { data, error } = await sb.from("house_items").insert({ user_id: S.user.id, item: emoji, cost, x: 30 + Math.random() * 40, y: 62 + Math.random() * 20 }).select().single();
-    if (error) return toast("Couldn't place it. Try again.");
-    S.house.push(data); S.edit = true; renderShell(); toast(`${decoName(emoji)} placed! Drag it where you like.`);
-  });
-  $("#editT").onclick = () => { S.edit = !S.edit; renderShell(); };
-  bindLesson();
-  makeDraggable($("#homeScene"), async (id, x, y) => {
-    const it = S.house.find(i => i.id === id); Object.assign(it, { x, y });
-    await sb.from("house_items").update({ x, y }).eq("id", id);
-  }, id => {
-    const it = S.house.find(i => i.id === id);
-    sheet(`<h3>${it.item} ${esc(decoName(it.item))}</h3><p>Put it away? You'll get your ${it.cost} soles back.</p><div class="row2"><button class="btn ghost" data-close>Keep it</button><button class="btn" id="putAway">Put away</button></div>`, s => {
-      s.querySelector("#putAway").onclick = async () => { await sb.from("house_items").delete().eq("id", id); S.house = S.house.filter(i => i.id !== id); closeSheet(); renderShell(); };
-    });
-  });
-  bindSteps();
-}
-
-// ---------- daily lesson from your animal ----------
-let lessonOffset = 0;
-function lessonCard() {
-  const p = S.profile, r = REGIONS[p.region] || REGIONS.andes, loc = !!(p.learn_local && r.factsLocal);
-  const today = dayNumber(), learned = p.lesson_day === String(today), l = lesson(p.region, p.animal, today + lessonOffset, loc);
-  const hi = loc ? r.hello[0] : r.hello[1], title = loc ? `${esc(p.animal_name)} te enseña` : `${esc(p.animal_name)}'s lesson`;
-  const body = l.kind === "word" ? `<div class="word"><b>${esc(l.word)}</b><span>${esc(l.meaning)}</span></div><p class="small">${esc(r.lang || "")} word of the day</p>`
-    : `<p class="fact">${l.kind === "animal" ? "🐾 " : r.flag + " "}${esc(l.text)}</p>`;
-  return `<div class="card lesson"><div class="lh">${animalSVG(p.animal, { mood: "happy" })}<div><b>${esc(hi)} ${title}</b><small>${esc(r.name)} · ${esc(r.place)}</small></div></div>${body}
-    <div class="row2"><button class="btn sm" id="learned" ${learned ? "disabled" : ""}>${learned ? "✓ Learned today" : `I learned something +${LESSON_PTS}`}</button><button class="btn ghost sm" id="another">Teach me another</button></div>
-    ${r.factsLocal ? `<label class="check"><input type="checkbox" id="locT" ${loc ? "checked" : ""}> Learn in ${esc(r.lang)}</label>` : ""}</div>`;
-}
-function bindLesson() {
-  const a = $("#another"); if (a) a.onclick = () => { lessonOffset++; const c = $(".lesson"); c.outerHTML = lessonCard(); bindLesson(); };
-  const l = $("#learned"); if (l) l.onclick = async () => {
-    S.profile.lessons = (S.profile.lessons || 0) + 1; S.profile.lesson_day = String(dayNumber());
-    await sb.from("profiles").update({ lessons: S.profile.lessons, lesson_day: S.profile.lesson_day }).eq("id", S.user.id);
-    toast(`+${LESSON_PTS} soles. ${REGIONS[S.profile.region]?.cheer?.[S.profile.learn_local ? 0 : 1] || "Nice!"}`); await syncLevel(); renderShell();
-  };
-  const t = $("#locT"); if (t) t.onchange = async () => { S.profile.learn_local = t.checked; await sb.from("profiles").update({ learn_local: t.checked }).eq("id", S.user.id); const c = $(".lesson"); c.outerHTML = lessonCard(); bindLesson(); };
-}
-
 function stepRow(s) {
   const g = S.goals.find(x => x.id === s.goal_id);
   return `<label class="step ${s.done ? "done" : ""}"><input type="checkbox" data-step="${s.id}" ${s.done ? "checked" : ""}><span>${esc(s.text)}${g && S.tab === "home" ? `<small>${esc(g.title)}</small>` : ""}</span><em>+${STEP_PTS[s.size]}</em></label>`;
@@ -308,49 +471,11 @@ async function toggleStep(id, done) {
   if (complete !== g.done) {
     g.done = complete; g.done_at = complete ? new Date().toISOString() : null;
     await sb.from("goals").update({ done: g.done, done_at: g.done_at }).eq("id", g.id);
-    if (complete) { celebrate(`Goal complete: ${g.title} 🎉 +${GOAL_BONUS}`); log("goal", g.private ? "finished a private goal" : `finished a goal: ${g.title}`); }
+    if (complete) { celebrate(`Goal complete: ${g.title} 🎉 +${GOAL_BONUS} and a free decoration 🎁`); log("goal", g.private ? "finished a private goal" : `finished a goal: ${g.title}`); }
   } else if (done) toast(`+${STEP_PTS[s.size]} soles ✨`);
   await syncLevel(); renderShell();
 }
 
-// ---------- goals ----------
-function renderGoals() {
-  const order = [...S.cats].sort((a, b) => a.sort - b.sort);
-  const none = S.goals.filter(g => !g.category_id);
-  $("#view").innerHTML = `<section class="pad"><h2>Your goals</h2>
-    ${order.map(c => catBlock(c, S.goals.filter(g => g.category_id === c.id))).join("")}
-    ${none.length ? catBlock({ id: "", name: "Other", emoji: "⭐", color: "#999" }, none) : ""}
-    <button class="btn ghost wide" id="addCat">＋ New area</button>
-    <p class="small">🔒 Your goals are private. Buddies only see when you finish one (or "a private goal" if you lock it).</p></section>`;
-  bindSteps();
-  app.querySelectorAll("[data-addstep]").forEach(f => f.onsubmit = async e => {
-    e.preventDefault(); const t = f.querySelector("input").value.trim(); if (!t) return;
-    const gid = f.dataset.addstep, size = +f.querySelector("select").value;
-    const { data } = await sb.from("steps").insert({ goal_id: gid, user_id: S.user.id, text: t, size, sort: S.steps.filter(x => x.goal_id === gid).length }).select().single();
-    if (data) { S.steps.push(data); const g = S.goals.find(x => x.id === gid); if (g.done) { g.done = false; await sb.from("goals").update({ done: false, done_at: null }).eq("id", gid); await syncLevel(); } renderShell(); }
-  });
-  app.querySelectorAll("[data-addgoal]").forEach(b => b.onclick = () => editGoal(null, b.dataset.addgoal || null));
-  app.querySelectorAll("[data-editgoal]").forEach(b => b.onclick = () => editGoal(b.dataset.editgoal));
-  $("#addCat").onclick = () => sheet(`<h3>New area</h3><form id="cf"><input id="cn" maxlength="24" placeholder="e.g. Music" required><input id="ce" maxlength="4" placeholder="Emoji (optional)"><button class="btn wide">Add</button></form>`, s => {
-    s.querySelector("#cf").onsubmit = async e => {
-      e.preventDefault();
-      const { data } = await sb.from("categories").insert({ user_id: S.user.id, name: s.querySelector("#cn").value.trim(), emoji: s.querySelector("#ce").value.trim() || "⭐", sort: S.cats.length }).select().single();
-      if (data) S.cats.push(data); closeSheet(); renderShell();
-    };
-  });
-}
-function catBlock(c, goals) {
-  return `<div class="cat" style="--c:${esc(c.color)}"><div class="cath"><span>${esc(c.emoji)} ${esc(c.name)}</span><button class="link" data-addgoal="${c.id}">＋ Goal</button></div>
-    ${goals.length ? goals.map(g => {
-      const st = S.steps.filter(s => s.goal_id === g.id), d = st.filter(s => s.done).length;
-      return `<div class="goal ${g.done ? "done" : ""}"><div class="gh"><b>${g.private ? "🔒 " : ""}${esc(g.title)}</b><button class="link" data-editgoal="${g.id}" aria-label="Edit ${esc(g.title)}">Edit</button></div>
-        ${g.why ? `<p class="why">${esc(g.why)}</p>` : ""}
-        <div class="bar sm"><i style="width:${st.length ? d / st.length * 100 : 0}%"></i></div>
-        ${g.done ? `<p class="small">✅ Goal complete</p>` : ""}
-        ${st.map(stepRow).join("")}
-        <form class="addstep" data-addstep="${g.id}"><input maxlength="100" placeholder="Add a step…" aria-label="New step for ${esc(g.title)}"><select aria-label="Step size"><option value="1">Small +10</option><option value="2" selected>Medium +20</option><option value="3">Big +30</option></select><button class="btn sm" aria-label="Add step">＋</button></form></div>`;
-    }).join("") : `<p class="small">No goals here yet.</p>`}</div>`;
-}
 function editGoal(id, catId) {
   const g = id ? S.goals.find(x => x.id === id) : { title: "", why: "", private: false, category_id: catId };
   sheet(`<h3>${id ? "Edit goal" : "New goal"}</h3><form id="gf">
@@ -507,13 +632,6 @@ function subscribeRoom(roomId) {
 }
 
 // ---------- shop / sheet / celebrate ----------
-function openShop(onBuy) {
-  const b = balance();
-  sheet(`<h3>Decorations</h3><p class="small">You have 🪙 ${b} soles. Earn more by finishing steps.</p>
-    <div class="shop">${DECOR.map(([e, n, c]) => `<button class="item" data-buy="${e}" data-cost="${c}" ${c > b ? "disabled" : ""} aria-label="${n}, ${c} soles${c > b ? ", not enough soles yet" : ""}"><span>${e}</span><small>${n}</small><b>🪙 ${c}</b></button>`).join("")}</div>`, s => {
-    s.querySelectorAll("[data-buy]").forEach(x => x.onclick = () => { closeSheet(); onBuy(x.dataset.buy, +x.dataset.cost); });
-  });
-}
 function sheet(html, bind, wide) {
   closeSheet();
   const d = document.createElement("div"); d.className = "sheetbg"; d.innerHTML = `<div class="sheet ${wide ? "wide" : ""}" role="dialog" aria-modal="true"><button class="x" data-close aria-label="Close">✕</button>${html}</div>`;

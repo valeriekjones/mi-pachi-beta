@@ -166,3 +166,54 @@ export const DECOR = [
   ["🛋️", "Couch", 40], ["🦙", "Alpaca friend", 40], ["🔭", "Telescope", 45],
   ["🌈", "Rainbow", 50], ["🪩", "Disco ball", 50], ["⛲", "Fountain", 60], ["🛖", "Hut", 80],
 ];
+
+// ---------- tiny planet (the home scene) ----------
+const GROUND = { mountains: "#7BC950", snow: "#EEF4FF", desert: "#F2C078", jungle: "#3E9B4F", savanna: "#E2C25B", beach: "#F6D98B", bamboo: "#8CC63F", outback: "#D9774A", meadow: "#8FD46A", fuji: "#7BC950", forest: "#5DB34A", city: "#9AA5C7" };
+const PROP = {
+  peak: `<path d="M-22 4 L0 -34 L22 4Z" fill="#8E7CC3"/><path d="M-7 -22 L0 -34 L7 -22 L2 -24 L-2 -20Z" fill="#fff"/>`,
+  pine: `<path d="M-12 0 L0 -36 L12 0Z" fill="#2F8F4E"/><rect x="-2" y="0" width="4" height="6" fill="#6B4226"/>`,
+  snowpine: `<path d="M-12 0 L0 -36 L12 0Z" fill="#2F7F5E"/><path d="M-6 -18 L0 -36 L6 -18 L2 -20 L-2 -17Z" fill="#fff"/><rect x="-2" y="0" width="4" height="6" fill="#6B4226"/>`,
+  cactus: `<path d="M0 4 V-30 M0 -12 H-9 V-22 M0 -18 H9 V-28" stroke="#3FA34D" stroke-width="7" fill="none" stroke-linecap="round"/>`,
+  palm: `<path d="M0 4 Q-3 -20 4 -38" stroke="#8C5A3C" stroke-width="4" fill="none"/><path d="M4 -38 q-18 -2 -24 10 M4 -38 q16 -8 26 2 M4 -38 q-4 -14 -16 -18 M4 -38 q10 -14 22 -14" stroke="#3FA34D" stroke-width="5" fill="none" stroke-linecap="round"/>`,
+  acacia: `<path d="M0 4 V-26" stroke="#6B4226" stroke-width="4"/><ellipse cx="0" cy="-30" rx="26" ry="7" fill="#4E8F3A"/>`,
+  bamboo: `<rect x="-6" y="-44" width="5" height="48" rx="2" fill="#6DB33F"/><rect x="2" y="-36" width="5" height="40" rx="2" fill="#5AA332"/><path d="M-6 -30 h5 M-6 -16 h5 M2 -22 h5 M2 -8 h5" stroke="#3E7A24" stroke-width="1.5"/><ellipse cx="-12" cy="-40" rx="8" ry="2.5" fill="#7CC44A" transform="rotate(-25 -12 -40)"/>`,
+  rock: `<path d="M-22 4 Q-20 -20 0 -22 Q22 -22 24 4Z" fill="#C4532E"/>`,
+  flower: `<path d="M0 4 V-12" stroke="#3FA34D" stroke-width="2"/><circle cx="0" cy="-14" r="5" fill="#FF8FB1"/><circle cx="0" cy="-14" r="2" fill="#FFD93B"/>`,
+  leafy: `<path d="M0 4 V-24" stroke="#5B3A21" stroke-width="4"/><ellipse cx="-12" cy="-26" rx="14" ry="5" fill="#2E8B47" transform="rotate(-25 -12 -26)"/><ellipse cx="12" cy="-26" rx="14" ry="5" fill="#2E8B47" transform="rotate(25 12 -26)"/><ellipse cx="0" cy="-32" rx="5" ry="12" fill="#3FA34D"/>`,
+  blossom: `<path d="M0 4 V-22" stroke="#6B4226" stroke-width="4"/><circle cx="0" cy="-28" r="13" fill="#FFB7C9"/><circle cx="-9" cy="-22" r="8" fill="#FFC9D6"/><circle cx="9" cy="-22" r="8" fill="#FFC9D6"/>`,
+  igloo: `<path d="M-16 4 A16 16 0 0 1 16 4Z" fill="#fff" stroke="#C9D6F2"/><path d="M-5 4 A5 6 0 0 1 5 4Z" fill="#6C7BB0"/>`,
+};
+const PROPS = {
+  mountains: [[-58, "peak"], [-38, "pine"], [36, "pine"], [56, "peak"]],
+  snow: [[-56, "snowpine"], [-36, "igloo"], [38, "snowpine"], [58, "snowpine"]],
+  desert: [[-50, "cactus"], [42, "cactus"], [60, "rock"]],
+  jungle: [[-58, "leafy"], [-38, "palm"], [38, "leafy"], [58, "palm"]],
+  savanna: [[-52, "acacia"], [46, "acacia"], [-34, "flower"]],
+  beach: [[-50, "palm"], [44, "palm"]],
+  bamboo: [[-56, "bamboo"], [-38, "bamboo"], [40, "bamboo"], [58, "bamboo"]],
+  outback: [[-50, "rock"], [44, "cactus"]],
+  meadow: [[-54, "flower"], [-42, "flower"], [-30, "pine"], [38, "flower"], [52, "pine"]],
+  fuji: [[-50, "blossom"], [46, "blossom"]],
+  forest: [[-56, "pine"], [-40, "pine"], [38, "pine"], [56, "pine"]],
+};
+export function skyPhase(hour, vibe) {
+  if (vibe === "night") return "night";
+  return hour >= 6 && hour < 17 ? "day" : hour >= 17 && hour < 20 ? "dusk" : "night";
+}
+// viewBox 0 0 400 300; planet top sits at y=196
+export function planetSVG(scene, vibe, hour = new Date().getHours()) {
+  const v = VIBES[vibe] || VIBES.sunny, ph = skyPhase(hour, vibe), id = "p" + Math.random().toString(36).slice(2, 7);
+  const sky = ph === "day" ? v.sky : ph === "dusk" ? ["#FF9E7A", "#FFD6A5"] : ["#14103A", "#3B2D7A"];
+  const stars = ph === "night" ? Array.from({ length: 26 }, (_, i) => `<circle cx="${(i * 67) % 400}" cy="${(i * 41) % 170 + 6}" r="${i % 4 ? 1 : 1.8}" fill="#fff" opacity="${i % 3 ? .55 : .95}"/>`).join("") : "";
+  const sun = ph === "night" ? `<circle cx="334" cy="54" r="17" fill="#FFF6C8"/><circle cx="342" cy="49" r="15" fill="${sky[0]}"/>` : ph === "dusk" ? `<circle cx="330" cy="150" r="26" fill="#FFB86B" opacity=".9"/>` : `<circle cx="330" cy="56" r="22" fill="#FFE27A"/>`;
+  const clouds = ph === "day" ? `<g fill="#fff" opacity=".85"><ellipse cx="78" cy="58" rx="26" ry="9"/><ellipse cx="94" cy="52" rx="15" ry="9"/><ellipse cx="236" cy="38" rx="20" ry="7"/></g>` : "";
+  const back = scene === "fuji" ? `<path d="M110 230 L180 110 Q200 100 220 110 L290 230Z" fill="${ph === "night" ? "#4E4E8A" : "#9AA4D9"}"/><path d="M180 110 Q200 100 220 110 L232 128 Q220 122 210 130 Q200 120 190 130 Q178 122 168 128Z" fill="#fff"/>`
+    : scene === "mountains" || scene === "snow" ? `<path d="M0 230 L60 150 L110 200 L170 130 L230 210 L290 140 L350 200 L400 160 L400 300 L0 300Z" fill="${ph === "night" ? "#3D3570" : "#B7AEE0"}" opacity=".7"/>` : "";
+  const g = GROUND[scene] || "#7BC950", night = ph === "night";
+  const ring = scene === "beach" ? `<circle cx="200" cy="476" r="290" fill="#3FB6E8" opacity=".55"/>` : "";
+  const props = (PROPS[scene] || []).map(([a, k]) => `<g transform="rotate(${a} 200 476) translate(200 198)">${PROP[k]}</g>`).join("");
+  return `<svg viewBox="0 0 400 300" preserveAspectRatio="xMidYMid slice" xmlns="http://www.w3.org/2000/svg" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${sky[0]}"/><stop offset="1" stop-color="${sky[1]}"/></linearGradient><radialGradient id="${id}g" cx=".5" cy=".1" r=".7"><stop offset="0" stop-color="#fff" stop-opacity=".25"/><stop offset="1" stop-color="#000" stop-opacity="0"/></radialGradient></defs>
+    <rect width="400" height="300" fill="url(#${id})"/>${stars}${sun}${clouds}${back}${ring}
+    <circle cx="200" cy="476" r="280" fill="${g}" ${night ? 'filter="brightness(.7)"' : ""}/><circle cx="200" cy="476" r="280" fill="url(#${id}g)"/><circle cx="200" cy="476" r="280" fill="none" stroke="rgba(0,0,0,.08)" stroke-width="6"/>
+    ${night ? `<circle cx="200" cy="476" r="280" fill="#0B0830" opacity=".28"/>` : ""}${props}</svg>`;
+}
