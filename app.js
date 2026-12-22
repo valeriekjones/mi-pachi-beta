@@ -48,43 +48,35 @@ async function start() {
   if (data.session) { S.user = data.session.user; boot(); } else renderLogin();
 }
 
-function renderLogin(email = "", sent = false) {
+function renderLogin(email = "", mode = "signup") {
   applyTheme({ vibe: "dreamy" });
+  const up = mode === "signup";
   app.innerHTML = `<main class="login">
     <div class="hero">${animalSVG("alpaca", { hat: "#8C5BFF" })}</div>
     <h1>Mi Pachi</h1><p class="sub">Grow your goals, build your little world, and cheer on your friends.</p>
-    ${sent ? `<form id="codeF" class="card">
-        <label for="code">We emailed a sign-in code to <b>${esc(email)}</b>. Type it here:</label>
-        <input id="code" inputmode="numeric" autocomplete="one-time-code" maxlength="10" placeholder="123456" required>
-        <button class="btn">Let me in</button>
-        <button type="button" class="link" id="back">Use a different email</button>
-        <p class="hint">Opened the email on this phone? You can also tap the link in it.</p>
-      </form>`
-      : `<form id="mailF" class="card">
-        <label for="email">Your email</label>
-        <input id="email" type="email" autocomplete="email" required placeholder="you@example.com" value="${esc(email)}">
-        <button class="btn">Send my sign-in code</button>
-        <p class="hint">No password needed. We'll email you a code.</p>
-      </form>`}
+    <form id="authF" class="card">
+      <h2 style="font-size:20px">${up ? "Create your account" : "Welcome back"}</h2>
+      <label class="lbl" for="email">Email</label>
+      <input id="email" type="email" autocomplete="email" required placeholder="you@example.com" value="${esc(email)}">
+      <label class="lbl" for="pw">${up ? "Pick a password (6+ characters)" : "Password"}</label>
+      <input id="pw" type="password" autocomplete="${up ? "new-password" : "current-password"}" minlength="6" required>
+      <button class="btn wide">${up ? "Create my account" : "Sign in"}</button>
+      <button type="button" class="link" id="swap">${up ? "Already have an account? Sign in" : "New here? Create an account"}</button>
+      ${up ? "" : `<p class="hint">Forgot your password? Message Val and she'll reset it.</p>`}
+    </form>
   </main>`;
-  if (sent) {
-    $("#back").onclick = () => renderLogin(email);
-    $("#codeF").onsubmit = async e => {
-      e.preventDefault(); const b = e.submitter; b.disabled = true;
-      const { error } = await sb.auth.verifyOtp({ email, token: $("#code").value.trim(), type: "email" });
-      if (error) { b.disabled = false; toast("That code didn't work. Check the newest email and try again."); }
-    };
-    $("#code").focus();
-  } else {
-    $("#mailF").onsubmit = async e => {
-      e.preventDefault(); const b = e.submitter; b.disabled = true;
-      const em = $("#email").value.trim().toLowerCase();
-      const { error } = await sb.auth.signInWithOtp({ email: em, options: { shouldCreateUser: true, emailRedirectTo: location.origin + location.pathname } });
-      b.disabled = false;
-      if (error) return toast(error.message.includes("rate") ? "Too many tries. Wait a minute and try again." : "Couldn't send the email. Try again.");
-      renderLogin(em, true);
-    };
-  }
+  $("#swap").onclick = () => renderLogin($("#email").value.trim(), up ? "signin" : "signup");
+  $("#authF").onsubmit = async e => {
+    e.preventDefault(); const b = e.submitter; b.disabled = true;
+    const em = $("#email").value.trim().toLowerCase(), pw = $("#pw").value;
+    const { data, error } = up ? await sb.auth.signUp({ email: em, password: pw }) : await sb.auth.signInWithPassword({ email: em, password: pw });
+    b.disabled = false;
+    if (error) {
+      const m = error.message || "";
+      return toast(/already registered|already exists/i.test(m) ? "You already have an account. Sign in instead." : /invalid login/i.test(m) ? "Email or password doesn't match." : /password/i.test(m) ? "Password needs at least 6 characters." : "Couldn't do that. Try again.");
+    }
+    if (up && !data.session) toast("Account made! Now sign in.");
+  };
 }
 
 // ---------- data ----------
