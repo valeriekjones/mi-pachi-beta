@@ -80,6 +80,9 @@ input:focus,select:focus,button:focus-visible{outline:3px solid var(--ui);outlin
 .shop{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}.item{font:inherit;background:var(--card);color:var(--ink);border:2px solid transparent;border-radius:16px;padding:8px 2px;cursor:pointer;display:flex;flex-direction:column;align-items:center}
 .item span{font-size:30px}.item small{font-size:11px;font-weight:800}.item b{font-size:12px}.item:disabled{opacity:.35}
 .check{display:flex;gap:8px;align-items:center;margin:12px 0;font-weight:700}.check input{width:22px;height:22px;margin:0}
+.place{display:block;font-size:11px;opacity:.65;font-weight:700}
+.lesson .lh{display:flex;gap:10px;align-items:center}.lesson .lh svg{width:52px;height:52px;flex:none}.lesson .lh small{display:block;opacity:.65;font-size:13px}
+.fact{font-size:17px;font-weight:700;margin:12px 0}.word{display:flex;flex-direction:column;margin:12px 0 0}.word b{font-size:30px;font-weight:900;color:var(--ui)}.word span{font-size:16px}
 #toast{position:fixed;left:50%;bottom:calc(96px + env(safe-area-inset-bottom));transform:translate(-50%,20px);background:#1F1640;color:#fff;font-weight:800;padding:12px 18px;border-radius:16px;opacity:0;pointer-events:none;transition:.25s;z-index:30;max-width:90vw;text-align:center}
 #toast.on{opacity:1;transform:translate(-50%,0)}
 .confetti{position:fixed;inset:0;pointer-events:none;z-index:40}.confetti i{position:absolute;top:-10px;width:9px;height:14px;border-radius:3px;animation:fall 1.8s ease-in forwards}

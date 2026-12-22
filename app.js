@@ -1,6 +1,9 @@
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
 import { CONFIG } from "./config.js";
 import { ANIMALS, ENVIRONMENTS, VIBES, DECOR, animalSVG, sceneSVG, houseSVG } from "./art.js";
+import { REGIONS, ANIMAL_INFO, lesson, dayNumber } from "./regions.js";
+const aLabel = k => (ANIMAL_INFO[k] || { label: "Buddy" }).label;
+const LESSON_PTS = 5;
 
 const sb = createClient(CONFIG.url, CONFIG.anonKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
 const $ = s => document.querySelector(s);
@@ -17,7 +20,7 @@ function earned() {
   let e = 0;
   for (const s of S.steps) if (s.done) e += STEP_PTS[s.size] || 20;
   for (const g of S.goals) if (g.done) e += GOAL_BONUS;
-  return e;
+  return e + (S.profile?.lessons || 0) * LESSON_PTS;
 }
 const spent = () => S.house.reduce((a, i) => a + i.cost, 0) + S.myRoomSpend;
 const balance = () => earned() - spent();
@@ -108,7 +111,7 @@ async function loadAll() {
   S.myRoomSpend = (ri.data || []).reduce((a, i) => a + i.cost, 0);
   const fr = f.data || [];
   const ids = [...new Set(fr.flatMap(x => [x.requester, x.addressee]).filter(x => x !== me))];
-  const { data: people } = ids.length ? await sb.from("profiles").select("id,display_name,animal,animal_name,environment,vibe,level,last_active").in("id", ids) : { data: [] };
+  const { data: people } = ids.length ? await sb.from("profiles").select("id,display_name,animal,animal_name,environment,vibe,level,last_active,region").in("id", ids) : { data: [] };
   const P = Object.fromEntries((people || []).map(x => [x.id, x]));
   S.friends = fr.filter(x => x.status === "accepted").map(x => ({ ...P[x.requester === me ? x.addressee : x.requester], fid: x.id })).filter(x => x.id);
   S.incoming = fr.filter(x => x.status === "pending" && x.addressee === me).map(x => ({ ...P[x.requester], fid: x.id })).filter(x => x.id);
@@ -138,13 +141,15 @@ const log = (kind, text, room_id = null) => sb.from("activity").insert({ user_id
 const PRESET_CATS = [["Health", "💪", "#FF7A59"], ["Learning", "📚", "#5B8DEF"], ["Career", "💼", "#8C5BFF"], ["Friends & family", "💛", "#FFB400"], ["Creative", "🎨", "#FF4FA3"], ["Money", "💸", "#2FBF71"], ["Travel", "✈️", "#29B6D3"], ["Mind", "🧘", "#9B6BFF"], ["Languages", "🗣️", "#F06292"], ["Home", "🏠", "#C98B5A"]];
 
 function renderOnboarding() {
-  const d = { display_name: S.profile.display_name || "", animal: "alpaca", animal_name: "", environment: "mountains", vibe: "sunny", cats: ["Health", "Learning"], custom: [], goals: {}, learn: "" };
+  const d = { display_name: S.profile.display_name || "", region: "andes", animal: "alpaca", animal_name: "", environment: "mountains", vibe: "sunny", learn_local: false, cats: ["Health", "Learning"], custom: [], goals: {}, learn: "" };
   let step = 0;
+  const R0 = () => REGIONS[d.region];
   const steps = [
     () => `<h2>Hi! What should friends call you?</h2><input id="o_name" maxlength="30" placeholder="Your name" value="${esc(d.display_name)}">`,
-    () => `<h2>Pick your animal</h2><div class="grid4">${Object.entries(ANIMALS).map(([k, a]) => `<button class="pick ${d.animal === k ? "on" : ""}" data-v="animal:${k}" aria-pressed="${d.animal === k}">${animalSVG(k)}<span>${a.label}</span></button>`).join("")}</div>`,
-    () => `<h2>Name your ${ANIMALS[d.animal].label.toLowerCase()}</h2><div class="bigpet">${animalSVG(d.animal)}</div><input id="o_pet" maxlength="20" placeholder="Pachi, Mango, Biscuit…" value="${esc(d.animal_name)}">`,
-    () => `<h2>Where does ${esc(d.animal_name || "your buddy")} live?</h2><div class="grid3">${Object.entries(ENVIRONMENTS).map(([k, e]) => `<button class="pick env ${d.environment === k ? "on" : ""}" data-v="environment:${k}" aria-pressed="${d.environment === k}"><div class="mini">${sceneSVG(k, d.vibe)}</div><span>${e.emoji} ${e.label}</span></button>`).join("")}</div>`,
+    () => `<h2>Where in the world should your buddy come from?</h2><p class="sub">They'll teach you about their home: a fact or a local word every day.</p><div class="grid3">${Object.entries(REGIONS).map(([k, r]) => `<button class="pick env ${d.region === k ? "on" : ""}" data-region="${k}" aria-pressed="${d.region === k}"><div class="mini">${sceneSVG(r.scene, d.vibe)}</div><span>${r.flag} ${esc(r.name)}</span><small class="place">${esc(r.place)}</small></button>`).join("")}</div>`,
+    () => `<h2>Pick your ${esc(R0().name)} buddy</h2><div class="grid3">${R0().animals.map(k => `<button class="pick ${d.animal === k ? "on" : ""}" data-v="animal:${k}" aria-pressed="${d.animal === k}">${animalSVG(k, { label: aLabel(k) })}<span>${aLabel(k)}</span></button>`).join("")}</div>`,
+    () => `<h2>Name your ${aLabel(d.animal).toLowerCase()}</h2><div class="bigpet">${animalSVG(d.animal, { label: aLabel(d.animal) })}</div><input id="o_pet" maxlength="20" placeholder="Pachi, Mango, Biscuit…" value="${esc(d.animal_name)}">`,
+    () => R0().factsLocal ? `<h2>How should ${esc(d.animal_name)} teach you?</h2><div class="grid2"><button class="pick env ${!d.learn_local ? "on" : ""}" data-local="0" aria-pressed="${!d.learn_local}"><span>🇺🇸 In English</span><small class="place">Facts in English, plus a local word now and then</small></button><button class="pick env ${d.learn_local ? "on" : ""}" data-local="1" aria-pressed="${d.learn_local}"><span>${R0().flag} En ${esc(R0().lang)}</span><small class="place">Facts in ${esc(R0().lang)} too, for practice</small></button></div>` : `<h2>${esc(d.animal_name)} will teach you in English</h2><p class="sub">${R0().words.length ? `Plus local ${esc(R0().lang)} words along the way.` : "With lots of fun facts about home."}</p><div class="bigpet">${animalSVG(d.animal)}</div>`,
     () => `<h2>Pick your vibe</h2><div class="grid2">${Object.entries(VIBES).map(([k, v]) => `<button class="pick env ${d.vibe === k ? "on" : ""}" data-v="vibe:${k}" aria-pressed="${d.vibe === k}"><div class="mini">${sceneSVG(d.environment, k)}</div><span>${v.emoji} ${v.label}</span></button>`).join("")}</div>`,
     () => `<h2>What areas of life are you growing this year?</h2><p class="sub">Pick a few. You can add more anytime.</p><div class="chips">${PRESET_CATS.map(([n, e]) => `<button class="chip ${d.cats.includes(n) ? "on" : ""}" data-cat="${esc(n)}" aria-pressed="${d.cats.includes(n)}">${e} ${esc(n)}</button>`).join("")}${d.custom.map(n => `<button class="chip on" data-cat="${esc(n)}" aria-pressed="true">⭐ ${esc(n)}</button>`).join("")}</div><div class="row"><input id="o_custom" maxlength="24" placeholder="Add your own"><button class="btn sm" id="o_add">Add</button></div>`,
     () => `<h2>One goal for each</h2><p class="sub">Keep it simple. You'll break them into steps later.</p>${[...d.cats].map(n => `<label class="lbl" for="g_${esc(n)}">${catEmoji(n)} ${esc(n)}</label><input id="g_${esc(n)}" data-goal="${esc(n)}" maxlength="80" placeholder="e.g. ${esc(example(n))}" value="${esc(d.goals[n] || "")}">`).join("")}`,
@@ -155,21 +160,23 @@ function renderOnboarding() {
   const save = () => {
     const v = id => { const el = $("#" + id); return el ? el.value.trim() : null; };
     if (step === 0) d.display_name = v("o_name") ?? d.display_name;
-    if (step === 2) d.animal_name = v("o_pet") ?? d.animal_name;
-    if (step === 6) document.querySelectorAll("[data-goal]").forEach(i => d.goals[i.dataset.goal] = i.value.trim());
-    if (step === 7) d.learn = v("o_learn") ?? "";
+    if (step === 3) d.animal_name = v("o_pet") ?? d.animal_name;
+    if (step === 7) document.querySelectorAll("[data-goal]").forEach(i => d.goals[i.dataset.goal] = i.value.trim());
+    if (step === 8) d.learn = v("o_learn") ?? "";
   };
-  const valid = () => step === 0 ? !!d.display_name : step === 2 ? !!d.animal_name : step === 5 ? d.cats.length > 0 : true;
+  const valid = () => step === 0 ? !!d.display_name : step === 3 ? !!d.animal_name : step === 6 ? d.cats.length > 0 : true;
   const draw = () => {
     applyTheme({ vibe: d.vibe });
     app.innerHTML = `<main class="onb"><div class="dots">${steps.map((_, i) => `<i class="${i <= step ? "on" : ""}"></i>`).join("")}</div>
       <section class="card">${steps[step]()}</section>
       <div class="nav">${step ? `<button class="btn ghost" id="o_back">Back</button>` : "<span></span>"}<button class="btn" id="o_next">${step === steps.length - 1 ? "Build my world ✨" : "Next"}</button></div></main>`;
     app.querySelectorAll("[data-v]").forEach(b => b.onclick = () => { const [k, val] = b.dataset.v.split(":"); d[k] = val; draw(); });
+    app.querySelectorAll("[data-region]").forEach(b => b.onclick = () => { d.region = b.dataset.region; d.environment = R0().scene; if (!R0().animals.includes(d.animal)) d.animal = R0().animals[0]; if (!R0().factsLocal) d.learn_local = false; draw(); });
+    app.querySelectorAll("[data-local]").forEach(b => b.onclick = () => { d.learn_local = b.dataset.local === "1"; draw(); });
     app.querySelectorAll("[data-cat]").forEach(b => b.onclick = () => { const n = b.dataset.cat; d.cats = d.cats.includes(n) ? d.cats.filter(x => x !== n) : [...d.cats, n]; if (!d.cats.includes(n)) d.custom = d.custom.filter(x => x !== n); draw(); });
     const add = $("#o_add"); if (add) add.onclick = () => { const n = $("#o_custom").value.trim(); if (n && !d.cats.includes(n)) { d.custom.push(n); d.cats.push(n); } draw(); };
     $("#o_next").onclick = async () => {
-      save(); if (!valid()) return toast(step === 5 ? "Pick at least one area" : "Fill this in first");
+      save(); if (!valid()) return toast(step === 6 ? "Pick at least one area" : "Fill this in first");
       if (step < steps.length - 1) { step++; draw(); const f = app.querySelector("input"); if (f) f.focus(); return; }
       $("#o_next").disabled = true; await finishOnboarding(d, catEmoji);
     };
@@ -189,9 +196,10 @@ async function finishOnboarding(d, catEmoji) {
   const goals = Object.entries(d.goals).filter(([n, t]) => t && byName[n]).map(([n, t], i) => ({ user_id: me, category_id: byName[n], title: t, sort: i }));
   if (d.learn) goals.push({ user_id: me, category_id: byName["Learning"], title: d.learn, sort: goals.length });
   if (goals.length) await sb.from("goals").insert(goals);
-  await sb.from("profiles").update({ display_name: d.display_name, animal: d.animal, animal_name: d.animal_name, environment: d.environment, vibe: d.vibe, onboarded: true, last_active: new Date().toISOString() }).eq("id", me);
-  await log("join", `moved into ${ENVIRONMENTS[d.environment].label.toLowerCase()} with ${d.animal_name} the ${ANIMALS[d.animal].label.toLowerCase()}`);
-  S.profile = { ...S.profile, ...d, onboarded: true };
+  const prof = { display_name: d.display_name, region: d.region, animal: d.animal, animal_name: d.animal_name, environment: REGIONS[d.region].scene, vibe: d.vibe, learn_local: d.learn_local, onboarded: true, last_active: new Date().toISOString() };
+  await sb.from("profiles").update(prof).eq("id", me);
+  await log("join", `moved to ${REGIONS[d.region].name} ${REGIONS[d.region].flag} with ${d.animal_name} the ${aLabel(d.animal).toLowerCase()}`);
+  S.profile = { ...S.profile, ...prof };
   await loadAll(); S.tab = "goals"; renderShell();
   celebrate(`Welcome home, ${d.display_name}! Add a few steps to your goals to start earning ✨`);
 }
@@ -249,6 +257,7 @@ function renderHome() {
     <p class="small">${p.level >= 10 ? "Max level. Your house is complete 🌈" : `${LEVEL_SIZE - into} more soles to level ${p.level + 1}. Your house grows every level.`}</p>
     <div class="row2"><button class="btn" id="shop">🛍️ Decorate</button><button class="btn ghost" id="editT">${S.edit ? "✓ Done moving" : "✋ Move things"}</button></div>
     ${mood() === "sad" ? `<p class="card note">🥺 ${esc(p.animal_name)} misses you. One tiny step cheers them right up.</p>` : ""}
+    ${lessonCard()}
     <h3>Up next</h3>${next.length ? next.map(stepRow).join("") : `<p class="card note">No open steps. Add some in Goals 🎯</p>`}
   </section>`;
   $("#shop").onclick = () => openShop(async (emoji, cost) => {
@@ -257,6 +266,7 @@ function renderHome() {
     S.house.push(data); S.edit = true; renderShell(); toast(`${decoName(emoji)} placed! Drag it where you like.`);
   });
   $("#editT").onclick = () => { S.edit = !S.edit; renderShell(); };
+  bindLesson();
   makeDraggable($("#homeScene"), async (id, x, y) => {
     const it = S.house.find(i => i.id === id); Object.assign(it, { x, y });
     await sb.from("house_items").update({ x, y }).eq("id", id);
@@ -267,6 +277,28 @@ function renderHome() {
     });
   });
   bindSteps();
+}
+
+// ---------- daily lesson from your animal ----------
+let lessonOffset = 0;
+function lessonCard() {
+  const p = S.profile, r = REGIONS[p.region] || REGIONS.andes, loc = !!(p.learn_local && r.factsLocal);
+  const today = dayNumber(), learned = p.lesson_day === String(today), l = lesson(p.region, p.animal, today + lessonOffset, loc);
+  const hi = loc ? r.hello[0] : r.hello[1], title = loc ? `${esc(p.animal_name)} te enseña` : `${esc(p.animal_name)}'s lesson`;
+  const body = l.kind === "word" ? `<div class="word"><b>${esc(l.word)}</b><span>${esc(l.meaning)}</span></div><p class="small">${esc(r.lang || "")} word of the day</p>`
+    : `<p class="fact">${l.kind === "animal" ? "🐾 " : r.flag + " "}${esc(l.text)}</p>`;
+  return `<div class="card lesson"><div class="lh">${animalSVG(p.animal, { mood: "happy" })}<div><b>${esc(hi)} ${title}</b><small>${esc(r.name)} · ${esc(r.place)}</small></div></div>${body}
+    <div class="row2"><button class="btn sm" id="learned" ${learned ? "disabled" : ""}>${learned ? "✓ Learned today" : `I learned something +${LESSON_PTS}`}</button><button class="btn ghost sm" id="another">Teach me another</button></div>
+    ${r.factsLocal ? `<label class="check"><input type="checkbox" id="locT" ${loc ? "checked" : ""}> Learn in ${esc(r.lang)}</label>` : ""}</div>`;
+}
+function bindLesson() {
+  const a = $("#another"); if (a) a.onclick = () => { lessonOffset++; const c = $(".lesson"); c.outerHTML = lessonCard(); bindLesson(); };
+  const l = $("#learned"); if (l) l.onclick = async () => {
+    S.profile.lessons = (S.profile.lessons || 0) + 1; S.profile.lesson_day = String(dayNumber());
+    await sb.from("profiles").update({ lessons: S.profile.lessons, lesson_day: S.profile.lesson_day }).eq("id", S.user.id);
+    toast(`+${LESSON_PTS} soles. ${REGIONS[S.profile.region]?.cheer?.[S.profile.learn_local ? 0 : 1] || "Nice!"}`); await syncLevel(); renderShell();
+  };
+  const t = $("#locT"); if (t) t.onchange = async () => { S.profile.learn_local = t.checked; await sb.from("profiles").update({ learn_local: t.checked }).eq("id", S.user.id); const c = $(".lesson"); c.outerHTML = lessonCard(); bindLesson(); };
 }
 
 function stepRow(s) {
@@ -357,7 +389,7 @@ function renderBuddies() {
   $("#view").innerHTML = `<section class="pad"><h2>Buddies</h2>
     <div class="card code"><p>Your buddy code</p><b class="big">${esc(S.profile.friend_code)}</b><button class="btn sm" id="shareCode">Share invite</button></div>
     <form class="row" id="addF"><input id="addC" maxlength="8" placeholder="Enter a friend's code" aria-label="Friend's buddy code" style="text-transform:uppercase"><button class="btn sm">Add</button></form>
-    ${S.incoming.length ? `<h3>Buddy requests</h3>${S.incoming.map(f => `<div class="buddy">${animalSVG(f.animal)}<div><b>${esc(f.display_name)}</b><small>${esc(f.animal_name)} the ${esc(ANIMALS[f.animal]?.label.toLowerCase())}</small></div><button class="btn sm" data-accept="${f.fid}">Accept</button><button class="link" data-remove="${f.fid}">No</button></div>`).join("")}` : ""}
+    ${S.incoming.length ? `<h3>Buddy requests</h3>${S.incoming.map(f => `<div class="buddy">${animalSVG(f.animal)}<div><b>${esc(f.display_name)}</b><small>${esc(f.animal_name)} the ${esc(aLabel(f.animal).toLowerCase())}</small></div><button class="btn sm" data-accept="${f.fid}">Accept</button><button class="link" data-remove="${f.fid}">No</button></div>`).join("")}` : ""}
     <h3>Your buddies</h3>${S.friends.length ? S.friends.map(f => `<button class="buddy wide" data-visit="${f.id}">${animalSVG(f.animal)}<div><b>${esc(f.display_name)}</b><small>${esc(f.animal_name)} · Lv ${f.level}</small></div><span>Visit ›</span></button>`).join("") : `<p class="card note">No buddies yet. Share your code with a friend 💌</p>`}
     ${S.outgoing.length ? `<p class="small">Waiting on: ${S.outgoing.map(f => esc(f.display_name || "a friend")).join(", ")}</p>` : ""}
     <h3>What everyone's up to</h3>${feed.length ? feed.map(feedRow).join("") : `<p class="small">Wins from you and your buddies show up here.</p>`}
@@ -393,7 +425,7 @@ async function visit(uid) {
   const { data: items } = await sb.from("house_items").select("*").eq("user_id", uid);
   const sad = f.last_active && (Date.now() - new Date(f.last_active)) / 864e5 >= 4;
   sheet(`<h3>${esc(f.display_name)}'s place</h3>${sceneHTML({ id: "visitScene", env: f.environment, vibe: f.vibe, level: f.level, editable: false, items: items || [], animals: [{ kind: f.animal, x: 18, mood: sad ? "sad" : "happy" }] })}
-    <p class="small">${esc(f.animal_name)} · Level ${f.level} · ${LEVEL_NAMES[f.level - 1]}</p>
+    <p class="small">${esc(f.animal_name)} the ${esc(aLabel(f.animal).toLowerCase())} · ${REGIONS[f.region]?.flag || ""} ${esc(REGIONS[f.region]?.name || "")} · Level ${f.level}</p>
     <button class="link danger" id="unfriend">Remove buddy</button>`, s => {
     s.querySelector("#unfriend").onclick = async () => { if (!confirm(`Remove ${f.display_name} as a buddy?`)) return; await sb.from("friendships").delete().eq("id", f.fid); closeSheet(); await loadAll(); renderShell(); };
   }, true);
