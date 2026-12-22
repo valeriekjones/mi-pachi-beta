@@ -1,7 +1,8 @@
 import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
 import { CONFIG } from "./config.js";
-import { ANIMALS, ENVIRONMENTS, VIBES, DECOR, animalSVG, sceneSVG, houseSVG, planetSVG, skyPhase } from "./art.js";
+import { ANIMALS, ENVIRONMENTS, VIBES, DECOR, animalSVG, sceneSVG, houseSVG } from "./art.js";
 import { activeSeason, seasonItem } from "./seasons.js";
+import { planetSVG, interiorSVG, furnSVG, FURN, furnName, isWall, ADDONS, addonName, addonSVG, isSky, pet, tod, skyCSS, stageFor, potSVG } from "./globe.js";
 import { REGIONS, ANIMAL_INFO, lesson, dayNumber } from "./regions.js";
 const aLabel = k => (ANIMAL_INFO[k] || { label: "Buddy" }).label;
 const LESSON_PTS = 5, WEEK_PTS = 15;
@@ -14,7 +15,7 @@ const toast = (m) => { const t = $("#toast"); t.textContent = m; t.classList.add
 const LEVEL_SIZE = 150, STEP_PTS = { 1: 10, 2: 20, 3: 30 }, GOAL_BONUS = 30;
 const LEVEL_NAMES = ["Just arrived", "Settling in", "Finding my feet", "Getting cozy", "On a roll", "Blooming", "Thriving", "Glowing", "Legend in the making", "Fully me"];
 
-const S = { user: null, profile: null, cats: [], goals: [], steps: [], weeks: [], house: [], qcat: null, myRoomSpend: 0, friends: [], incoming: [], outgoing: [], feed: [], rooms: [], room: null, roomItems: [], roomMembers: [], tab: "home", edit: false, channel: null };
+const S = { user: null, profile: null, cats: [], goals: [], steps: [], weeks: [], house: [], notes: [], kudos: [], inside: false, qcat: null, myRoomSpend: 0, friends: [], incoming: [], outgoing: [], feed: [], rooms: [], room: null, roomItems: [], roomMembers: [], tab: "home", edit: false, channel: null };
 
 // ---------- scoring ----------
 function earned() {
@@ -46,8 +47,9 @@ function mood() {
 function applyTheme(p) {
   const v = VIBES[p?.vibe] || VIBES.sunny, r = document.documentElement.style;
   r.setProperty("--ui", v.ui); r.setProperty("--ink", v.ink); r.setProperty("--card", v.card);
-  r.setProperty("--bg", p?.vibe === "night" ? "#130F33" : "#FFF7F0");
-  document.querySelector('meta[name="theme-color"]').content = v.sky[0];
+  r.removeProperty("--bg"); r.removeProperty("--ink"); r.removeProperty("--card");
+  const night = tod(p?.vibe) === "night"; document.body.classList.toggle("day", !night);
+  document.querySelector('meta[name="theme-color"]').content = night ? "#120B33" : "#2F7FD6";
 }
 
 // ---------- auth ----------
@@ -117,7 +119,7 @@ async function loadAll() {
   S.myRoomSpend = (ri.data || []).reduce((a, i) => a + i.cost, 0);
   const fr = f.data || [];
   const ids = [...new Set(fr.flatMap(x => [x.requester, x.addressee]).filter(x => x !== me))];
-  const { data: people } = ids.length ? await sb.from("profiles").select("id,display_name,animal,animal_name,environment,vibe,level,last_active,region").in("id", ids) : { data: [] };
+  const { data: people } = ids.length ? await sb.from("profiles").select("id,display_name,animal,animal_name,environment,vibe,level,last_active,region,streak,goal_pct,week_steps").in("id", ids) : { data: [] };
   const P = Object.fromEntries((people || []).map(x => [x.id, x]));
   S.friends = fr.filter(x => x.status === "accepted").map(x => ({ ...P[x.requester === me ? x.addressee : x.requester], fid: x.id })).filter(x => x.id);
   S.incoming = fr.filter(x => x.status === "pending" && x.addressee === me).map(x => ({ ...P[x.requester], fid: x.id })).filter(x => x.id);
@@ -129,7 +131,12 @@ async function loadAll() {
   S.rooms = (rm || []).map(x => x.rooms).filter(Boolean);
   S.people = { ...P, [me]: S.profile };
   S.feed = act || [];
-  await syncLevel();
+  const [{ data: nt }, { data: kd }] = await Promise.all([
+    sb.from("notes").select("*").order("created_at", { ascending: false }).limit(40),
+    S.feed.length ? sb.from("kudos").select("*").in("activity_id", S.feed.map(a => a.id)) : Promise.resolve({ data: [] }),
+  ]);
+  S.notes = nt || []; S.kudos = kd || [];
+  await syncLevel(); subscribeLive();
 }
 
 async function syncLevel() {
@@ -139,6 +146,12 @@ async function syncLevel() {
     S.profile.earned = e; S.profile.level = lv;
     await sb.from("profiles").update({ earned: e, level: lv, last_active: new Date().toISOString() }).eq("id", S.user.id);
     if (up) { celebrate(`Level ${lv}! Your house grew 🏡 Free decoration unlocked 🎁`); log("level", `reached level ${lv}: ${LEVEL_NAMES[lv - 1]}`); }
+  }
+  // stats your buddies see on your card (numbers only, no goal names)
+  const wk = new Date(weekKey()), ws = S.steps.filter(s => s.done && s.done_at && new Date(s.done_at) >= wk).length;
+  const st = { streak: weekStreak(), goal_pct: goalPct(), week_steps: ws };
+  if (st.streak !== S.profile.streak || st.goal_pct !== S.profile.goal_pct || st.week_steps !== S.profile.week_steps) {
+    Object.assign(S.profile, st); await sb.from("profiles").update({ ...st, last_active: new Date().toISOString() }).eq("id", S.user.id);
   }
 }
 const log = (kind, text, room_id = null) => sb.from("activity").insert({ user_id: S.user.id, kind, text, room_id }).then(() => {});
@@ -211,85 +224,106 @@ async function finishOnboarding(d, catEmoji) {
 }
 
 
-// ---------- shell ----------
-const TABS = [["home", "🪐", "Home"], ["quests", "🎯", "Quests"], ["week", "📅", "Week"], ["buddies", "💛", "Buddies"], ["room", "🛋️", "Room"]];
+// ---------- shell (original Mi Pachi look) ----------
+const TABS = [["home", "Home"], ["quests", "Quests"], ["week", "Weekly check-in"], ["buddies", "Buddies"], ["room", "Common room"]];
+const PIECES = ["Lot staked out", "Stone foundation", "Adobe brick walls", "Whitewash and a blue door", "Clay tile roof", "Blue windows and geraniums", "Second floor with a balcony", "Clay oven and courtyard", "Woven textile and string lights", "Rainbow and flag"];
+const unseen = () => S.notes.filter(n => n.to_user === S.user.id && !n.seen).length;
 function renderShell() {
   applyTheme(S.profile);
-  const p = S.profile, e = earned(), into = e - (p.level - 1) * LEVEL_SIZE, pct = p.level >= 10 ? 100 : Math.round(into / LEVEL_SIZE * 100);
-  app.innerHTML = `<header class="top"><div class="toprow"><div class="who">${animalSVG(p.animal, { mood: mood() })}<div><b>${esc(p.animal_name)}</b><small>Lv ${p.level} · ${LEVEL_NAMES[p.level - 1]}</small></div></div>
-    <div class="stats"><span class="chip2" title="Soles to spend">🪙 <b class="bal">${balance()}</b></span><span class="chip2" title="Goals complete">🎯 ${goalPct()}%</span><span class="chip2" title="Weekly check-in streak">🔥 ${weekStreak()}</span></div></div>
-    <div class="bar thin" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Progress to level ${Math.min(10, p.level + 1)}"><i style="width:${pct}%"></i></div></header>
-    <div id="view"></div>
-    <nav class="tabs" role="tablist">${TABS.map(([k, ic, n]) => `<button role="tab" aria-selected="${S.tab === k}" data-tab="${k}">${ic}<span>${n}</span>${k === "buddies" && S.incoming.length ? `<i class="badge">${S.incoming.length}</i>` : ""}</button>`).join("")}</nav>`;
-  app.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { if (S.tab === b.dataset.tab && b.dataset.tab === "quests") S.qcat = null; S.tab = b.dataset.tab; S.edit = false; renderShell(); scrollTo(0, 0); });
+  const p = S.profile, e = earned(), into = e - (p.level - 1) * LEVEL_SIZE, pct = p.level >= 10 ? 100 : Math.round(into / LEVEL_SIZE * 100), nb = unseen();
+  const hype = p.level >= 10 ? "Your casita is complete. Legend status 🌈" : `Next: ${PIECES[p.level].toLowerCase()} at ${p.level * LEVEL_SIZE} soles earned`;
+  app.innerHTML = `<header class="top"><div class="wrap">
+      <div class="tt"><h1>${esc(p.animal_name)}</h1><div class="lv">Level ${p.level} · ${LEVEL_NAMES[p.level - 1]}</div>
+      <div class="lvbar" role="progressbar" aria-valuenow="${pct}" aria-valuemin="0" aria-valuemax="100" aria-label="Progress to the next level"><span style="width:${pct}%"></span></div>
+      ${S.tab === "home" ? `<div class="msg">${esc(hype)}</div>` : ""}</div>
+      <div class="chips"><div class="chip"><i style="background:#FFB400">🪙</i><b class="bal">${balance()}</b>soles</div><div class="chip"><i style="background:#00A6A6">%</i><b>${goalPct()}%</b>goals</div><div class="chip"><i style="background:#D62828">★</i><b>${weekStreak()}</b>wk</div>
+      <button class="chip bell" id="bell" aria-label="${nb ? nb + " new from buddies" : "Messages from buddies"}"><b>💌</b>${nb ? `<em>${nb}</em>` : ""}</button></div></div></header>
+    ${S.tab === "home" && !S.inside ? sceneBlock() : ""}
+    <nav class="tabs"><div class="wrap" role="tablist">${TABS.map(([k, n]) => `<button class="tab" role="tab" aria-selected="${S.tab === k}" data-tab="${k}">${n}${k === "buddies" && (S.incoming.length + nb) ? `<i class="badge">${S.incoming.length + nb}</i>` : ""}</button>`).join("")}</div></nav>
+    <main id="view" class="wrap"></main>`;
+  app.querySelectorAll("[data-tab]").forEach(b => b.onclick = () => { if (S.tab === b.dataset.tab && b.dataset.tab === "quests") S.qcat = null; S.tab = b.dataset.tab; S.edit = false; S.inside = false; renderShell(); scrollTo(0, 0); });
+  $("#bell").onclick = () => { S.tab = "buddies"; S.inside = false; renderShell(); setTimeout(() => $("#inbox")?.scrollIntoView({ behavior: "smooth" }), 50); };
+  if (S.tab === "home" && !S.inside) bindScene();
+  if (S.tab === "home" && S.inside) return renderInside();
   ({ home: renderHome, quests: renderQuests, week: renderWeek, buddies: renderBuddies, room: renderRoom })[S.tab]();
 }
 const refreshTop = () => { const c = $(".bal"); if (c) c.textContent = balance(); };
 
-// ---------- planet ----------
-function planetHTML({ id, scene, vibe, level, items, animal, sad, editable, season }) {
-  const fx = season ? Array.from({ length: 7 }, (_, i) => `<span class="fx" style="left:${8 + i * 13}%;animation-delay:${i * 1.3}s;animation-duration:${9 + (i % 3) * 2}s">${season.fx[i % season.fx.length]}</span>`).join("") : "";
-  const lights = season?.lights ? `<svg class="lights" viewBox="0 0 100 20" aria-hidden="true"><path d="M2 4 Q50 22 98 4" stroke="#3B2A3F" stroke-width=".8" fill="none"/>${Array.from({ length: 9 }, (_, i) => { const x = 6 + i * 11, y = 4 + 14 * (1 - Math.pow((x - 50) / 48, 2)) * .62; return `<circle cx="${x}" cy="${y + 1.5}" r="2" fill="${["#FF4FA3", "#FFB400", "#29D3C2", "#8C5BFF"][i % 4]}"/>`; }).join("")}</svg>` : "";
-  return `<div class="planet" id="${id}">${planetSVG(scene, vibe)}${fx}
-    <div class="phouse">${houseSVG(level, skyPhase(new Date().getHours(), vibe) === "night" ? "night" : vibe)}${lights}</div>
-    <div class="ppet">${animalSVG(animal, { mood: sad ? "sad" : "happy" })}</div>
-    ${items.map(it => `<button class="deco ${editable ? "drag" : ""}" data-id="${it.id}" style="left:${it.x}%;top:${it.y}%" aria-label="${esc(decoName(it.item))}">${it.item}</button>`).join("")}
-  </div>`;
+// ---------- the planet ----------
+function catPots() {
+  return catsList().filter(c => c.id).slice(0, 8).map(c => {
+    const st = S.steps.filter(s => S.goals.some(g => g.id === s.goal_id && g.category_id === c.id));
+    return { c: c.color, stage: stageFor(st.filter(s => s.done).length, st.length) };
+  });
 }
+const careLevel = () => { const d = daysAway(); return d >= 14 ? 2 : d >= 7 ? 1 : 0; };
+function daysAway() {
+  const times = [...S.steps.filter(s => s.done_at).map(s => +new Date(s.done_at)), ...S.weeks.map(w => +new Date(w.created_at)), +new Date(S.profile?.created_at || Date.now())];
+  return (Date.now() - Math.max(...times)) / 864e5;
+}
+function myPlanet(jump) {
+  const p = S.profile, r = REGIONS[p.region] || {};
+  return planetSVG({ id: "planet", level: p.level, pct: goalPct() / 100, cats: catPots(), animal: p.animal, svgOf: animalSVG, items: S.house.filter(i => i.spot !== "in").map(i => i.item),
+    t: tod(p.vibe), care: careLevel(), peru: p.region === "andes", flag: r.flag || "", season: activeSeason(), jump, caption: "",
+    label: `Your planet. ${p.animal_name} stands on it, your casita is at level ${p.level}, and each flower pot blooms as you finish steps in one of your areas.` });
+}
+function sceneBlock() {
+  const season = activeSeason(), free = freeLeft();
+  return `<section class="scene" style="background:${skyCSS(tod(S.profile.vibe))}">${myPlanet(false)}
+    <div class="sceneact"><button class="pillb" id="goIn">🏠 Go inside</button><button class="pillb y" id="shop">🎨 Decorate${free ? ` <i>${free} free</i>` : ""}</button></div>
+    ${season ? `<div class="seasontag">${season.emoji} ${esc(season.name)} · ${season.daysLeft}d left</div>` : ""}</section>`;
+}
+function bindScene() {
+  $("#goIn").onclick = goInside;
+  $("#shop").onclick = () => openShop("out");
+  const svg = $("#planet"); if (!svg) return;
+  svg.querySelector(".casa")?.addEventListener("click", goInside);
+  svg.querySelector(".petg")?.addEventListener("click", ev => {
+    const s = $(".scene"); s.querySelector("svg").outerHTML = myPlanet(true); bindScene();
+    const r = REGIONS[S.profile.region] || {}, lines = [...(r.cheer || ["You got this!"]), "¡Vamos!", "One tiny step today?", "I believe in you"];
+    bubble(lines[Math.floor(Math.random() * lines.length)], ev.clientX, ev.clientY);
+  });
+}
+function bubble(text, x, y) { const b = document.createElement("div"); b.className = "bub"; b.textContent = text; b.style.left = Math.max(10, Math.min(innerWidth - 200, x - 60)) + "px"; b.style.top = (y - 70) + "px"; document.body.appendChild(b); setTimeout(() => b.remove(), 2200); }
+const goInside = () => { S.inside = true; S.edit = false; renderShell(); scrollTo(0, 0); };
 
 // ---------- home ----------
 function renderHome() {
-  const p = S.profile, season = activeSeason(), free = freeLeft();
-  const focus = S.goals.filter(g => g.focus && !g.done);
-  const focusIds = new Set(focus.map(g => g.id));
-  const next = S.steps.filter(s => !s.done && !focusIds.has(s.goal_id)).slice(0, 3);
-  $("#view").innerHTML = `<section class="pad">
-    ${planetHTML({ id: "homeP", scene: p.environment, vibe: p.vibe, level: p.level, items: S.house, animal: p.animal, sad: mood() === "sad", editable: S.edit, season })}
-    <div class="row2 tight"><button class="btn" id="shop">🎨 Decorate${free ? ` <i class="pill">${free} free</i>` : ""}</button><button class="btn ghost" id="editT">${S.edit ? "✓ Done" : "✋ Move things"}</button></div>
-    ${season ? `<p class="banner">${season.emoji} <b>${esc(season.name)}</b> · limited items for ${season.daysLeft} more day${season.daysLeft > 1 ? "s" : ""}</p>` : ""}
-    ${mood() === "sad" ? `<p class="banner soft">🥺 ${esc(p.animal_name)} misses you. One tiny step cheers them right up.</p>` : ""}
-    <h3>Today</h3>
-    ${lessonCard()}
-    <div class="card list"><div class="lh2"><b>⭐ Focus goals</b><small>${focus.length}/3</small></div>
-      ${focus.length ? focus.map(g => { const s = S.steps.find(x => x.goal_id === g.id && !x.done); return `<div class="fgoal"><b>${esc(g.title)}</b>${s ? stepRow(s) : `<p class="small">No open steps. <button class="link" data-gotogoal="${g.id}">Add one</button></p>`}</div>`; }).join("") : `<p class="small">Tap ☆ on up to 3 goals in Quests to keep them here.</p>`}
+  const p = S.profile, focus = S.goals.filter(g => g.focus && !g.done), focusIds = new Set(focus.map(g => g.id));
+  const next = S.steps.filter(s => !s.done && !focusIds.has(s.goal_id)).slice(0, 4), away = daysAway();
+  $("#view").innerHTML = `<section>
+    ${away >= 4 ? `<div class="status">🥺 ${esc(p.animal_name)} misses you. ${Math.floor(away)} days since your last tick. One tiny step brings the flowers back.</div>` : ""}
+    ${postcard()}
+    <div class="focus card"><div class="fh"><h3>⭐ Focus goals <small>(${focus.length}/3)</small></h3></div>
+      ${focus.length ? focus.map(g => { const s = S.steps.find(x => x.goal_id === g.id && !x.done); return `<div class="fgoal"><b>${esc(g.title)}</b>${s ? stepRow(s, true) : `<p class="small">No open steps. <button class="link" data-gotogoal="${g.id}">Add one</button></p>`}</div>`; }).join("") : `<p class="fsub">Star ☆ up to 3 goals in Quests. They stay right here, and everything else is bonus.</p>`}
     </div>
-    <div class="card list"><div class="lh2"><b>Up next</b><button class="link" data-tabgo="quests">All quests ›</button></div>
-      ${next.length ? next.map(stepRow).join("") : `<p class="small">No open steps. Add some in Quests 🎯</p>`}</div>
+    <div class="card"><div class="lh2"><h3>Up next</h3><button class="link" data-tabgo="quests">All quests ›</button></div>
+      ${next.length ? next.map(s => stepRow(s)).join("") : `<p class="small">No open steps. Add some in Quests 🎯</p>`}</div>
   </section>`;
-  $("#shop").onclick = () => openShop("house");
-  $("#editT").onclick = () => { S.edit = !S.edit; renderShell(); };
   app.querySelectorAll("[data-tabgo]").forEach(b => b.onclick = () => { S.tab = b.dataset.tabgo; renderShell(); });
   app.querySelectorAll("[data-gotogoal]").forEach(b => b.onclick = () => { const g = S.goals.find(x => x.id === b.dataset.gotogoal); S.tab = "quests"; S.qcat = g.category_id || ""; renderShell(); });
-  makeDraggable($("#homeP"), async (id, x, y) => {
-    const it = S.house.find(i => i.id === id); Object.assign(it, { x, y });
-    await sb.from("house_items").update({ x, y }).eq("id", id);
-  }, id => {
-    const it = S.house.find(i => i.id === id);
-    sheet(`<h3>${it.item} ${esc(decoName(it.item))}</h3><p>${it.cost ? `Put it away? You'll get your ${it.cost} soles back.` : "Put it away? You'll get your free pick back."}</p><div class="row2"><button class="btn ghost" data-close>Keep it</button><button class="btn" id="putAway">Put away</button></div>`, s => {
-      s.querySelector("#putAway").onclick = async () => { await sb.from("house_items").delete().eq("id", id); S.house = S.house.filter(i => i.id !== id); closeSheet(); renderShell(); };
-    });
-  });
   bindSteps(); bindLesson();
 }
 
-// ---------- daily lesson (closable) ----------
+// ---------- airmail postcard from your animal (closable) ----------
 let lessonOffset = 0;
 const lessonKey = () => "mp-lesson-" + dayNumber();
-function lessonCard() {
+function postcard() {
   const p = S.profile, r = REGIONS[p.region] || REGIONS.andes, loc = !!(p.learn_local && r.factsLocal);
   const today = dayNumber(), learned = p.lesson_day === String(today);
   let closed = false; try { closed = localStorage.getItem(lessonKey()) === "closed"; } catch (e) {}
-  const title = loc ? `${esc(p.animal_name)} te enseña` : `${esc(p.animal_name)}'s lesson`;
-  if (closed) return `<button class="card lesson mini" id="lessonOpen" aria-expanded="false">${animalSVG(p.animal)}<span><b>${title}</b><small>${learned ? "✓ Learned today" : "Tap to open"}</small></span><i class="chev">⌄</i></button>`;
+  const stamp = `<div class="stamp">${p.animal === "alpaca" ? `<svg viewBox="-50 -175 120 180">${pet(false, 0)}</svg>` : animalSVG(p.animal)}</div>`;
+  if (closed) return `<button class="air mini lesson" id="lessonOpen" aria-expanded="false"><span>📬 <b>${esc(p.animal_name)}'s postcard</b> · ${learned ? "✓ learned today" : "tap to open"}</span><i class="chev">⌄</i></button>`;
   const l = lesson(p.region, p.animal, today + lessonOffset, loc), hi = loc ? r.hello[0] : r.hello[1];
-  const body = l.kind === "word" ? `<div class="word"><b>${esc(l.word)}</b><span>${esc(l.meaning)}</span></div><p class="small">${esc(r.lang || "")} word of the day</p>`
-    : `<p class="fact">${l.kind === "animal" ? "🐾 " : r.flag + " "}${esc(l.text)}</p>`;
-  return `<div class="card lesson"><div class="lh">${animalSVG(p.animal)}<div><b>${esc(hi)} ${title}</b><small>${r.flag} ${esc(r.name)}</small></div><button class="x2" id="lessonClose" aria-label="Close lesson">✕</button></div>${body}
+  const body = l.kind === "word" ? `<div class="word"><b>${esc(l.word)}</b><span>${esc(l.meaning)}</span></div><p class="small">${esc(r.lang || "")} word of the day</p>` : `<p class="fact">${l.kind === "animal" ? "🐾 " : r.flag + " "}${esc(l.text)}</p>`;
+  return `<div class="air lesson"><div class="airin">${stamp}<button class="x2" id="lessonClose" aria-label="Close postcard">✕</button>
+    <div class="pdate">${r.flag} ${esc(r.name)} · ${new Date().toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric" })}</div>
+    <h3>📬 ${esc(hi)} ${loc ? `${esc(p.animal_name)} te enseña` : `${esc(p.animal_name)} sent you a postcard`}</h3>${body}
     <div class="row2 tight"><button class="btn sm" id="learned" ${learned ? "disabled" : ""}>${learned ? "✓ Learned" : `I learned it +${LESSON_PTS}`}</button><button class="btn ghost sm" id="another">Another</button></div>
-    ${r.factsLocal ? `<label class="check sm"><input type="checkbox" id="locT" ${loc ? "checked" : ""}> Learn in ${esc(r.lang)}</label>` : ""}</div>`;
+    ${r.factsLocal ? `<label class="check sm"><input type="checkbox" id="locT" ${loc ? "checked" : ""}> Learn in ${esc(r.lang)}</label>` : ""}</div></div>`;
 }
 function bindLesson() {
-  const redraw = () => { const c = $(".lesson"); if (c) { c.outerHTML = lessonCard(); bindLesson(); } };
+  const redraw = () => { const c = $(".lesson"); if (c) { c.outerHTML = postcard(); bindLesson(); } };
   const o = $("#lessonOpen"); if (o) o.onclick = () => { try { localStorage.removeItem(lessonKey()); } catch (e) {} redraw(); };
   const c = $("#lessonClose"); if (c) c.onclick = () => { try { localStorage.setItem(lessonKey(), "closed"); } catch (e) {} redraw(); };
   const a = $("#another"); if (a) a.onclick = () => { lessonOffset++; redraw(); };
@@ -300,6 +334,67 @@ function bindLesson() {
     toast(`+${LESSON_PTS} soles. ${REGIONS[S.profile.region]?.cheer?.[S.profile.learn_local ? 0 : 1] || "Nice!"}`); await syncLevel(); renderShell();
   };
   const t = $("#locT"); if (t) t.onchange = async () => { S.profile.learn_local = t.checked; await sb.from("profiles").update({ learn_local: t.checked }).eq("id", S.user.id); redraw(); };
+}
+
+// ---------- inside the casita ----------
+function roomHTML({ id, level, items, editable, animals }) {
+  return `<div class="inroom" id="${id}">${interiorSVG(level, tod(S.profile.vibe), REGIONS[S.profile.region]?.flag || "")}
+    ${(animals || []).map((a, i) => `<div class="inpet" style="left:${a.x}%">${a.kind === "alpaca" ? `<svg viewBox="-50 -175 120 180" aria-hidden="true">${pet(false, 0)}</svg>` : animalSVG(a.kind)}${a.label ? `<span class="tag">${esc(a.label)}</span>` : ""}</div>`).join("")}
+    ${items.map(it => `<button class="deco fur ${editable ? "drag" : ""} ${isWall(it.item) ? "wall" : ""}" data-id="${it.id}" style="left:${it.x}%;top:${it.y}%" aria-label="${esc(itemName(it.item))}${it.by ? `, added by ${esc(it.by)}` : ""}">${furnSVG(it.item)}</button>`).join("")}
+  </div>`;
+}
+const itemName = id => furnName(id) || addonName(id) || seasonItem(id)?.item[1] || decoName(id);
+function renderInside() {
+  const p = S.profile, inside = S.house.filter(i => i.spot === "in");
+  $("#view").innerHTML = `<section>
+    <div class="lh2"><button class="link back" id="goOut">‹ Back outside</button><span class="small">Level ${p.level} casita</span></div>
+    <h2>Inside ${esc(p.animal_name)}'s casita</h2>
+    ${roomHTML({ id: "inRoom", level: p.level, items: inside, editable: S.edit, animals: [{ kind: p.animal, x: 72 }] })}
+    <div class="row2"><button class="btn" id="furn">🛋️ Add furniture${freeLeft() ? ` · ${freeLeft()} free` : ""}</button><button class="btn ghost" id="editI">${S.edit ? "✓ Done" : "✋ Move things"}</button></div>
+    <p class="small">${inside.length ? `${inside.length} thing${inside.length > 1 ? "s" : ""} inside. Tap one to put it away.` : "It's a little empty in here. Your house walls, floor and windows upgrade every level too."}</p>
+  </section>`;
+  $("#goOut").onclick = () => { S.inside = false; S.edit = false; renderShell(); };
+  $("#furn").onclick = () => openShop("in");
+  $("#editI").onclick = () => { S.edit = !S.edit; renderShell(); };
+  makeDraggable($("#inRoom"), async (id, x, y) => { const it = S.house.find(i => i.id === id); Object.assign(it, { x, y }); await sb.from("house_items").update({ x, y }).eq("id", id); }, id => putAwaySheet(id));
+}
+function putAwaySheet(id) {
+  const it = S.house.find(i => i.id === id);
+  sheet(`<h3>${esc(itemName(it.item))}</h3><p>${it.cost ? `Put it away? You'll get your ${it.cost} soles back.` : "Put it away? You'll get your free pick back."}</p><div class="row2"><button class="btn ghost" data-close>Keep it</button><button class="btn" id="putAway">Put away</button></div>`, s => {
+    s.querySelector("#putAway").onclick = async () => { await sb.from("house_items").delete().eq("id", id); S.house = S.house.filter(i => i.id !== id); closeSheet(); renderShell(); };
+  });
+}
+
+// ---------- decorate catalog (outside add-ons, inside furniture) ----------
+const thumb = (id, where) => where === "in" ? furnSVG(id) : ADDONS.some(a => a[0] === id) ? `<svg viewBox="${isSky(id) ? "-90 -100 180 200" : "-55 -90 110 100"}" aria-hidden="true">${addonSVG(id)}</svg>` : `<span class="emo">${id}</span>`;
+function openShop(where) {
+  const cb = typeof where === "function" ? where : null, spot = cb ? "in" : where;
+  const season = activeSeason(), b = balance(), free = cb ? 0 : freeLeft();
+  const main = spot === "in" ? FURN.map(f => [f[0], f[1], f[2]]) : ADDONS.map(a => [a[0], a[1], a[2]]);
+  const tabs = [...(free ? [["free", `🎁 Free (${free})`]] : []), ...(season ? [["limited", `${season.emoji} Limited`]] : []), ["main", spot === "in" ? "🛋️ Furniture" : "🏕️ Planet add-ons"], ["little", "✨ Little things"]];
+  let cur = tabs[0][0];
+  const items = k => k === "free" ? main.map(([id, n]) => [id, n, 0]) : k === "limited" ? season.items.map(i => [i[0], i[1], i[2]]) : k === "main" ? main : DECOR.map(d => [d[0], d[1], d[2]]);
+  const placed = S.house.filter(i => (i.spot || "out") === spot);
+  const draw = s => {
+    s.querySelector(".shopbody").innerHTML = `<div class="carousel">${items(cur).map(([id, n, price]) => `<button class="item" data-buy="${esc(id)}" data-cost="${price}" ${price > b ? "disabled" : ""} aria-label="${esc(n)}, ${price ? price + " soles" : "free"}">${thumb(id, spot)}<small>${esc(n)}</small><b>${price ? "🪙 " + price : "Free"}</b></button>`).join("")}</div>
+      ${cur === "limited" ? `<p class="small">${esc(season.name)} items are only here for ${season.daysLeft} more day${season.daysLeft > 1 ? "s" : ""}. Yours to keep after.</p>` : cur === "free" ? `<p class="small">You get a free pick for every goal you finish and every level you reach.</p>` : ""}`;
+    s.querySelectorAll("[data-shop]").forEach(x => { x.classList.toggle("on", x.dataset.shop === cur); x.setAttribute("aria-selected", x.dataset.shop === cur); });
+    s.querySelectorAll("[data-buy]").forEach(x => x.onclick = () => { closeSheet(); cb ? cb(x.dataset.buy, +x.dataset.cost) : place(x.dataset.buy, +x.dataset.cost, spot); });
+  };
+  sheet(`<h3>${cb ? "Add to the common room" : spot === "in" ? "Furnish your casita" : "Decorate your planet"}</h3><p class="small">🪙 ${b} soles${free ? ` · 🎁 ${free} free pick${free > 1 ? "s" : ""}` : ""}</p>
+    <div class="chips scroll" role="tablist">${tabs.map(([k, n]) => `<button class="chip" role="tab" data-shop="${k}">${n}</button>`).join("")}</div><div class="shopbody"></div>
+    ${!cb && placed.length && spot === "out" ? `<h3>On your planet</h3><div class="placed">${placed.map(i => `<button class="item sm2" data-away="${i.id}" aria-label="Put away ${esc(itemName(i.item))}">${thumb(i.item, "out")}<small>Put away</small></button>`).join("")}</div>` : ""}`, s => {
+    s.querySelectorAll("[data-shop]").forEach(x => x.onclick = () => { cur = x.dataset.shop; draw(s); });
+    s.querySelectorAll("[data-away]").forEach(x => x.onclick = () => putAwaySheet(x.dataset.away));
+    draw(s);
+  });
+}
+async function place(id, cost, spot) {
+  const wall = isWall(id);
+  const { data, error } = await sb.from("house_items").insert({ user_id: S.user.id, item: id, cost, spot, x: spot === "in" ? 20 + Math.random() * 55 : 50, y: spot === "in" ? (wall ? 18 + Math.random() * 10 : 58 + Math.random() * 14) : 50 }).select().single();
+  if (error) return toast("Couldn't place it. Try again.");
+  S.house.push(data); if (spot === "in") S.edit = true; renderShell();
+  toast(spot === "in" ? `${itemName(id)} moved in! Drag it where you like.` : `${itemName(id)} is on your planet 🪐`);
 }
 
 // ---------- quests ----------
@@ -315,7 +410,7 @@ function renderQuests() {
     $("#view").innerHTML = `<section class="pad"><h2>Quests</h2><p class="sub">Tap an area to see its goals.</p><div class="qgrid">${cats.map(c => {
       const gs = S.goals.filter(g => (g.category_id || "") === c.id), st = S.steps.filter(s => gs.some(g => g.id === s.goal_id)), d = st.filter(s => s.done).length;
       const pct = st.length ? Math.round(d / st.length * 100) : 0, nx = st.find(s => !s.done);
-      return `<button class="qc" style="--c:${esc(c.color)}" data-qc="${c.id}"><div class="qtop"><span class="qi">${esc(c.emoji)}</span>${ring(pct, c.color)}</div><b>${esc(c.name)}${gs.some(g => g.focus && !g.done) ? " ⭐" : ""}</b><small>${gs.length} goal${gs.length === 1 ? "" : "s"} · ${d}/${st.length} steps</small>${nx ? `<span class="qn">Next: ${esc(nx.text)}</span>` : ""}</button>`;
+      return `<button class="qc" style="--c:${esc(c.color)}" data-qc="${c.id}"><div class="qtop"><span class="qi">${esc(c.emoji)}</span><span class="pot">${potSVG(c.color, stageFor(d, st.length))}</span></div><b>${esc(c.name)}${gs.some(g => g.focus && !g.done) ? " ⭐" : ""}</b><small>${gs.length} goal${gs.length === 1 ? "" : "s"} · ${d}/${st.length} steps</small>${nx ? `<span class="qn">Next: ${esc(nx.text)}</span>` : ""}</button>`;
     }).join("")}<button class="qc add" id="addCat"><span class="qi">＋</span><b>New area</b></button></div>
     <p class="small">🔒 Your goals are private. Buddies only see when you finish one.</p></section>`;
     app.querySelectorAll("[data-qc]").forEach(b => b.onclick = () => { S.qcat = b.dataset.qc; renderShell(); });
@@ -399,41 +494,6 @@ function renderWeek() {
   };
 }
 
-// ---------- decorate catalog ----------
-function openShop(where) {
-  const cb = typeof where === "function" ? where : null, isHouse = !cb;
-  const season = activeSeason(), b = balance(), free = isHouse ? freeLeft() : 0;
-  const tabs = [...(free ? [["free", `🎁 Free picks (${free})`]] : []), ...(season ? [["limited", `${season.emoji} Limited`]] : []), ["cozy", "🪴 Under 20"], ["fancy", "🌈 20 and up"]];
-  let cur = tabs[0][0];
-  const items = k => k === "free" ? DECOR.map(d => [...d, 0]) : k === "limited" ? season.items.map(i => [i[0], i[1], i[2], i[2]]) : DECOR.filter(d => k === "cozy" ? d[2] < 20 : d[2] >= 20).map(d => [...d, d[2]]);
-  const draw = s => {
-    s.querySelector(".shopbody").innerHTML = `<div class="carousel">${items(cur).map(([e, n, , price]) => `<button class="item" data-buy="${e}" data-cost="${price}" ${price > b ? "disabled" : ""} aria-label="${esc(n)}, ${price ? price + " soles" : "free"}"><span>${e}</span><small>${esc(n)}</small><b>${price ? "🪙 " + price : "Free"}</b></button>`).join("")}</div>
-      ${cur === "limited" ? `<p class="small">${esc(season.name)} items are only here for ${season.daysLeft} more day${season.daysLeft > 1 ? "s" : ""}. Yours to keep after.</p>` : cur === "free" ? `<p class="small">You get a free pick for every goal you finish and every level you reach.</p>` : ""}`;
-    s.querySelectorAll("[data-shop]").forEach(x => { x.classList.toggle("on", x.dataset.shop === cur); x.setAttribute("aria-selected", x.dataset.shop === cur); });
-    s.querySelectorAll("[data-buy]").forEach(x => x.onclick = () => { closeSheet(); cb ? cb(x.dataset.buy, +x.dataset.cost) : place(x.dataset.buy, +x.dataset.cost); });
-  };
-  sheet(`<h3>${isHouse ? "Decorate your planet" : "Add to the room"}</h3><p class="small">🪙 ${b} soles${free ? ` · 🎁 ${free} free pick${free > 1 ? "s" : ""}` : ""}</p>
-    <div class="chips scroll" role="tablist">${tabs.map(([k, n]) => `<button class="chip" role="tab" data-shop="${k}">${n}</button>`).join("")}</div><div class="shopbody"></div>`, s => {
-    s.querySelectorAll("[data-shop]").forEach(x => x.onclick = () => { cur = x.dataset.shop; draw(s); });
-    draw(s);
-  });
-}
-async function place(emoji, cost) {
-  {
-    const { data, error } = await sb.from("house_items").insert({ user_id: S.user.id, item: emoji, cost, x: 30 + Math.random() * 40, y: 66 + Math.random() * 10 }).select().single();
-    if (error) return toast("Couldn't place it. Try again.");
-    S.house.push(data); S.edit = true; renderShell(); toast(`${decoName(emoji)} placed! Drag it where you like.`);
-  }
-}
-
-// ---------- scene ----------
-function sceneHTML({ env, vibe, level, items, animals, editable, id }) {
-  return `<div class="scene" id="${id}">${sceneSVG(env, vibe)}
-    ${level ? `<div class="house">${houseSVG(level, vibe)}</div>` : ""}
-    ${animals.map((a, i) => `<div class="pet" style="left:${a.x}%;" title="${esc(a.name)}">${animalSVG(a.kind, { mood: a.mood })}${a.label ? `<span class="tag">${esc(a.label)}</span>` : ""}</div>`).join("")}
-    ${items.map(it => `<button class="deco ${editable ? "drag" : ""}" data-id="${it.id}" style="left:${it.x}%;top:${it.y}%" aria-label="${esc(decoName(it.item))}${it.by ? `, added by ${esc(it.by)}` : ""}">${it.item}</button>`).join("")}
-  </div>`;
-}
 const decoName = e => (DECOR.find(d => d[0] === e) || [e, "Decoration"])[1];
 
 function makeDraggable(sceneEl, onMove, onTap) {
@@ -456,9 +516,9 @@ function makeDraggable(sceneEl, onMove, onTap) {
   });
 }
 
-function stepRow(s) {
+function stepRow(s, bare) {
   const g = S.goals.find(x => x.id === s.goal_id);
-  return `<label class="step ${s.done ? "done" : ""}"><input type="checkbox" data-step="${s.id}" ${s.done ? "checked" : ""}><span>${esc(s.text)}${g && S.tab === "home" ? `<small>${esc(g.title)}</small>` : ""}</span><em>+${STEP_PTS[s.size]}</em></label>`;
+  return `<label class="step ${s.done ? "done" : ""}"><input type="checkbox" data-step="${s.id}" ${s.done ? "checked" : ""}><span>${esc(s.text)}${g && !bare && S.tab === "home" ? `<small>${esc(g.title)}</small>` : ""}</span><em>+${STEP_PTS[s.size]}</em></label>`;
 }
 function bindSteps() {
   app.querySelectorAll("[data-step]").forEach(cb => cb.onchange = () => toggleStep(cb.dataset.step, cb.checked));
@@ -499,18 +559,51 @@ function editGoal(id, catId) {
   });
 }
 
-// ---------- buddies ----------
+// ---------- buddies: cards, cheers, nudges, kudos ----------
+const KUDOS = ["👏", "🔥", "💛", "🦙"];
+const CHEERS = ["You've got this! 💪", "So proud of you 💛", "Look at you go! 🔥", "Your planet is looking amazing 🪐", "¡Vamos! 🦙"];
+const NUDGES = ["Hey, one tiny step today? 👀", "Your flowers miss you 🌷", "Let's both tick something off today ✅", "Check-in buddy? 📅"];
+const activeLabel = t => { if (!t) return "new here"; const d = (Date.now() - new Date(t)) / 864e5; return d < 1 ? "active today" : d < 2 ? "active yesterday" : `away ${Math.floor(d)} days`; };
+const sentToday = (uid, kind) => S.notes.some(n => n.from_user === S.user.id && n.to_user === uid && n.kind === kind && (Date.now() - new Date(n.created_at)) < 864e5);
+function buddyCard(f) {
+  const away = f.last_active ? (Date.now() - new Date(f.last_active)) / 864e5 : 0;
+  return `<div class="bcard"><button class="bhead" data-visit="${f.id}" aria-label="Visit ${esc(f.display_name)}'s planet">${animalSVG(f.animal, { mood: away >= 4 ? "sad" : "happy" })}<div><b>${esc(f.display_name)}</b><small>${esc(f.animal_name)} · ${REGIONS[f.region]?.flag || ""} Lv ${f.level || 1} · <span class="${away >= 3 ? "warn" : "ok"}">${activeLabel(f.last_active)}</span></small></div><span class="go">Visit ›</span></button>
+    <div class="bstats"><span>🔥 <b>${f.streak || 0}</b> wk streak</span><span>🎯 <b>${f.goal_pct || 0}%</b> goals</span><span>✅ <b>${f.week_steps || 0}</b> steps this week</span></div>
+    <div class="bact"><button class="btn sm" data-cheer="${f.id}">💌 Cheer</button><button class="btn ghost sm" data-nudge="${f.id}" ${sentToday(f.id, "nudge") ? "disabled" : ""}>${sentToday(f.id, "nudge") ? "Nudged today" : "👋 Nudge"}</button></div></div>`;
+}
+function noteRow(n) {
+  const mine = n.from_user === S.user.id, other = S.people[mine ? n.to_user : n.from_user] || {};
+  return `<div class="note ${!mine && !n.seen ? "new" : ""}">${animalSVG(other.animal || "alpaca")}<p>${mine ? `<small>You → ${esc(other.display_name || "a buddy")}</small>` : `<b>${esc(other.display_name || "A buddy")}</b> ${n.kind === "nudge" ? "nudged you" : "cheered you on"}`}<span>${esc(n.text)}</span><small>${ago(n.created_at)}</small></p>
+    ${!mine ? `<button class="link" data-reply="${n.from_user}" aria-label="Cheer ${esc(other.display_name || "them")} back">Reply 💌</button>` : ""}</div>`;
+}
+function kudosBar(a) {
+  const ks = S.kudos.filter(k => k.activity_id === a.id);
+  return `<div class="kudos">${KUDOS.map(e => { const n = ks.filter(k => k.emoji === e).length, me = ks.some(k => k.emoji === e && k.from_user === S.user.id);
+    return `<button class="kb ${me ? "on" : ""}" data-kudo="${a.id}" data-e="${e}" aria-pressed="${me}" aria-label="${e} kudos${n ? ", " + n : ""}">${e}${n ? `<b>${n}</b>` : ""}</button>`; }).join("")}
+    ${ks.length && a.user_id === S.user.id ? `<small>from ${[...new Set(ks.map(k => S.people[k.from_user]?.display_name).filter(Boolean))].map(esc).join(", ")}</small>` : ""}</div>`;
+}
+function feedRow(a) {
+  const p = S.people[a.user_id] || {}, icon = { goal: "🎉", level: "🏡", join: "🌱", room: "🛋️", roomjoin: "🚪", week: "📅" }[a.kind] || "✨";
+  return `<div class="feed">${animalSVG(p.animal || "alpaca")}<div><p><b>${esc(a.user_id === S.user.id ? "You" : p.display_name || "A buddy")}</b> ${esc(a.text)} ${icon}<small>${ago(a.created_at)}</small></p>${kudosBar(a)}</div></div>`;
+}
+const ago = t => { const m = (Date.now() - new Date(t)) / 6e4; return m < 1 ? "just now" : m < 60 ? `${Math.floor(m)}m ago` : m < 1440 ? `${Math.floor(m / 60)}h ago` : `${Math.floor(m / 1440)}d ago`; };
+
 function renderBuddies() {
-  const link = location.origin + location.pathname;
-  const feed = S.feed.filter(a => !a.room_id).slice(0, 25);
-  $("#view").innerHTML = `<section class="pad"><h2>Buddies</h2>
-    <div class="card code"><p>Your buddy code</p><b class="big">${esc(S.profile.friend_code)}</b><button class="btn sm" id="shareCode">Share invite</button></div>
-    <form class="row" id="addF"><input id="addC" maxlength="8" placeholder="Enter a friend's code" aria-label="Friend's buddy code" style="text-transform:uppercase"><button class="btn sm">Add</button></form>
-    ${S.incoming.length ? `<h3>Buddy requests</h3>${S.incoming.map(f => `<div class="buddy">${animalSVG(f.animal)}<div><b>${esc(f.display_name)}</b><small>${esc(f.animal_name)} the ${esc(aLabel(f.animal).toLowerCase())}</small></div><button class="btn sm" data-accept="${f.fid}">Accept</button><button class="link" data-remove="${f.fid}">No</button></div>`).join("")}` : ""}
-    <h3>Your buddies</h3>${S.friends.length ? S.friends.map(f => `<button class="buddy wide" data-visit="${f.id}">${animalSVG(f.animal)}<div><b>${esc(f.display_name)}</b><small>${esc(f.animal_name)} · Lv ${f.level}</small></div><span>Visit ›</span></button>`).join("") : `<p class="card note">No buddies yet. Share your code with a friend 💌</p>`}
-    ${S.outgoing.length ? `<p class="small">Waiting on: ${S.outgoing.map(f => esc(f.display_name || "a friend")).join(", ")}</p>` : ""}
-    <h3>What everyone's up to</h3>${feed.length ? feed.map(feedRow).join("") : `<p class="small">Wins from you and your buddies show up here.</p>`}
-  </section>`;
+  const link = location.origin + location.pathname, feed = S.feed.filter(a => !a.room_id).slice(0, 25);
+  const inbox = S.notes.filter(n => n.to_user === S.user.id).slice(0, 8), sent = S.notes.filter(n => n.from_user === S.user.id).slice(0, 3);
+  const codeCard = `<div class="card code"><p>Your buddy code</p><b class="big">${esc(S.profile.friend_code)}</b><div class="row2"><button class="btn sm" id="shareCode">Share invite</button></div>
+    <form class="row" id="addF"><input id="addC" maxlength="8" placeholder="Friend's code" aria-label="Friend's buddy code" style="text-transform:uppercase"><button class="btn sm">Add</button></form>
+    ${S.outgoing.length ? `<p class="small">Waiting on: ${S.outgoing.map(f => esc(f.display_name || "a friend")).join(", ")}</p>` : ""}</div>`;
+  $("#view").innerHTML = `<section><h2>Buddies</h2><p class="sub">Cheer each other on, nudge when someone goes quiet, and give kudos on wins. Your goal names stay private.</p>
+    ${S.incoming.length ? `<div class="card"><h3>Buddy requests</h3>${S.incoming.map(f => `<div class="buddy">${animalSVG(f.animal)}<div><b>${esc(f.display_name)}</b><small>${esc(f.animal_name)} the ${esc(aLabel(f.animal).toLowerCase())}</small></div><button class="btn sm" data-accept="${f.fid}">Accept</button><button class="link" data-remove="${f.fid}">No</button></div>`).join("")}</div>` : ""}
+    ${S.friends.length ? S.friends.map(buddyCard).join("") : `<div class="card note"><p>No buddies yet. Share your code with a friend and you'll see each other's planets, streaks and wins 💌</p></div>`}
+    <h3 id="inbox">💌 Cheers and nudges</h3>${inbox.length ? `<div class="card list">${inbox.map(noteRow).join("")}</div>` : `<p class="small">Cheers and nudges from buddies land here.</p>`}
+    ${sent.length ? `<details class="sent"><summary>Sent recently</summary>${sent.map(noteRow).join("")}</details>` : ""}
+    <h3>What everyone's up to</h3>${feed.length ? `<div class="card list">${feed.map(feedRow).join("")}</div>` : `<p class="small">Wins from you and your buddies show up here.</p>`}
+    ${codeCard}</section>`;
+  // mark inbox as seen
+  const fresh = S.notes.filter(n => n.to_user === S.user.id && !n.seen);
+  if (fresh.length) { fresh.forEach(n => n.seen = true); sb.from("notes").update({ seen: true }).in("id", fresh.map(n => n.id)).then(() => {}); }
   $("#shareCode").onclick = async () => {
     const text = `Join me on Mi Pachi! Sign up at ${link} and add my buddy code: ${S.profile.friend_code}`;
     if (navigator.share) { try { await navigator.share({ title: "Mi Pachi", text }); } catch (e) {} }
@@ -521,9 +614,10 @@ function renderBuddies() {
     const { data } = await sb.rpc("find_by_code", { code });
     if (!data || !data.length) return toast("No one has that code. Double check it?");
     const them = data[0];
+    if (them.id === S.user.id) return toast("That's your own code 😄");
     if (S.friends.some(f => f.id === them.id)) return toast(`You're already buddies with ${them.display_name}`);
     const back = S.incoming.find(f => f.id === them.id);
-    if (back) { await sb.from("friendships").update({ status: "accepted" }).eq("id", back.fid); }
+    if (back) await sb.from("friendships").update({ status: "accepted" }).eq("id", back.fid);
     else { const { error } = await sb.from("friendships").insert({ requester: S.user.id, addressee: them.id }); if (error) return toast("Request already sent 💌"); }
     toast(back ? `You and ${them.display_name} are buddies! 💛` : `Request sent to ${them.display_name} 💌`);
     await loadAll(); renderShell();
@@ -531,29 +625,100 @@ function renderBuddies() {
   app.querySelectorAll("[data-accept]").forEach(b => b.onclick = async () => { await sb.from("friendships").update({ status: "accepted" }).eq("id", b.dataset.accept); await loadAll(); renderShell(); celebrate("New buddy! 💛"); });
   app.querySelectorAll("[data-remove]").forEach(b => b.onclick = async () => { await sb.from("friendships").delete().eq("id", b.dataset.remove); await loadAll(); renderShell(); });
   app.querySelectorAll("[data-visit]").forEach(b => b.onclick = () => visit(b.dataset.visit));
+  app.querySelectorAll("[data-cheer],[data-reply]").forEach(b => b.onclick = () => noteSheet(b.dataset.cheer || b.dataset.reply, "cheer"));
+  app.querySelectorAll("[data-nudge]").forEach(b => b.onclick = () => noteSheet(b.dataset.nudge, "nudge"));
+  bindKudos();
 }
-function feedRow(a) {
-  const p = S.people[a.user_id] || {}, icon = { goal: "🎉", level: "🏡", join: "🌱", room: "🛋️", roomjoin: "🚪" }[a.kind] || "✨";
-  return `<div class="feed">${animalSVG(p.animal || "alpaca")}<p><b>${esc(a.user_id === S.user.id ? "You" : p.display_name || "A buddy")}</b> ${esc(a.text)} ${icon}<small>${ago(a.created_at)}</small></p></div>`;
+function bindKudos(root = app) {
+  root.querySelectorAll("[data-kudo]").forEach(b => b.onclick = async () => {
+    const aid = b.dataset.kudo, e = b.dataset.e, a = S.feed.find(x => x.id === aid) || S.visitFeed?.find(x => x.id === aid);
+    if (!a) return;
+    const mine = S.kudos.find(k => k.activity_id === aid && k.emoji === e && k.from_user === S.user.id);
+    if (mine) { S.kudos = S.kudos.filter(k => k !== mine); await sb.from("kudos").delete().eq("id", mine.id); }
+    else {
+      const { data, error } = await sb.from("kudos").insert({ activity_id: aid, from_user: S.user.id, to_user: a.user_id, emoji: e }).select().single();
+      if (error) return toast("Couldn't send kudos. Try again.");
+      S.kudos.push(data); if (a.user_id !== S.user.id) bubble(e, b.getBoundingClientRect().left + 20, b.getBoundingClientRect().top);
+    }
+    b.closest(".kudos").outerHTML = kudosBar(a); bindKudos(root);
+  });
 }
-const ago = t => { const m = (Date.now() - new Date(t)) / 6e4; return m < 1 ? "just now" : m < 60 ? `${Math.floor(m)}m ago` : m < 1440 ? `${Math.floor(m / 60)}h ago` : `${Math.floor(m / 1440)}d ago`; };
+function noteSheet(uid, kind) {
+  const f = S.friends.find(x => x.id === uid); if (!f) return toast("You're not buddies anymore");
+  const opts = kind === "nudge" ? NUDGES : CHEERS;
+  sheet(`<h3>${kind === "nudge" ? "👋 Nudge" : "💌 Cheer on"} ${esc(f.display_name)}</h3><p class="small">${kind === "nudge" ? "A friendly poke. One nudge per buddy per day." : "Pick one or write your own."}</p>
+    <div class="opts">${opts.map(t => `<button class="chip" data-t="${esc(t)}">${esc(t)}</button>`).join("")}</div>
+    <form id="nf"><label class="lbl" for="nt">Your message</label><textarea id="nt" rows="2" maxlength="200" placeholder="Write something nice…"></textarea><button class="btn wide">Send to ${esc(f.display_name)}</button></form>`, s => {
+    s.querySelectorAll("[data-t]").forEach(b => b.onclick = () => { s.querySelector("#nt").value = b.dataset.t; s.querySelector("#nt").focus(); });
+    s.querySelector("#nf").onsubmit = async e => {
+      e.preventDefault(); const text = s.querySelector("#nt").value.trim(); if (!text) return toast("Write or pick a message first");
+      const { data, error } = await sb.from("notes").insert({ from_user: S.user.id, to_user: uid, kind, text }).select().single();
+      if (error) return toast("Couldn't send it. Try again.");
+      S.notes.unshift(data); closeSheet(); celebrate(kind === "nudge" ? `Nudged ${f.display_name} 👋` : `Cheer sent to ${f.display_name} 💌`); renderShell();
+    };
+  });
+}
 async function visit(uid) {
-  const f = S.friends.find(x => x.id === uid);
-  const { data: items } = await sb.from("house_items").select("*").eq("user_id", uid);
-  const sad = f.last_active && (Date.now() - new Date(f.last_active)) / 864e5 >= 4;
-  sheet(`<h3>${esc(f.display_name)}'s place</h3>${sceneHTML({ id: "visitScene", env: f.environment, vibe: f.vibe, level: f.level, editable: false, items: items || [], animals: [{ kind: f.animal, x: 18, mood: sad ? "sad" : "happy" }] })}
-    <p class="small">${esc(f.animal_name)} the ${esc(aLabel(f.animal).toLowerCase())} · ${REGIONS[f.region]?.flag || ""} ${esc(REGIONS[f.region]?.name || "")} · Level ${f.level}</p>
+  const f = S.friends.find(x => x.id === uid); if (!f) return;
+  const [{ data: items }, { data: acts }] = await Promise.all([
+    sb.from("house_items").select("*").eq("user_id", uid).order("created_at"),
+    sb.from("activity").select("*").eq("user_id", uid).is("room_id", null).order("created_at", { ascending: false }).limit(6),
+  ]);
+  S.visitFeed = acts || [];
+  const ks = S.visitFeed.length ? (await sb.from("kudos").select("*").in("activity_id", S.visitFeed.map(a => a.id))).data || [] : [];
+  ks.forEach(k => { if (!S.kudos.some(x => x.id === k.id)) S.kudos.push(k); });
+  const away = f.last_active ? (Date.now() - new Date(f.last_active)) / 864e5 : 0, r = REGIONS[f.region] || {};
+  const pots = ["#E6007E", "#00A6A6", "#E0A200", "#EF5A2A"].map((c, i) => ({ c, stage: Math.max(0, Math.min(5, Math.round((f.goal_pct || 0) / 20) + (i % 2 ? 1 : 0))) }));
+  let inside = false;
+  const draw = s => {
+    s.querySelector(".vscene").innerHTML = inside
+      ? roomHTML({ id: "visitRoom", level: f.level || 1, items: (items || []).filter(i => i.spot === "in"), editable: false, animals: [{ kind: f.animal, x: 6 }] })
+      : `<div class="scene sm" style="background:${skyCSS(tod(f.vibe))}">${planetSVG({ level: f.level || 1, pct: (f.goal_pct || 0) / 100, cats: pots, animal: f.animal, svgOf: animalSVG, items: (items || []).filter(i => i.spot !== "in").map(i => i.item), t: tod(f.vibe), care: away >= 14 ? 2 : away >= 7 ? 1 : 0, peru: f.region === "andes", flag: r.flag || "", caption: `${f.display_name}'s planet · level ${f.level || 1}`, label: `${f.display_name}'s planet` })}</div>`;
+    s.querySelector("#peek").textContent = inside ? "🪐 Back outside" : "🏠 Peek inside";
+    s.querySelectorAll("#visitRoom .deco").forEach(d => d.onclick = () => toast(`${itemName(items.find(i => i.id === d.dataset.id)?.item)} 💛`));
+  };
+  sheet(`<h3>${esc(f.display_name)}'s place</h3><p class="small">${esc(f.animal_name)} the ${esc(aLabel(f.animal).toLowerCase())} · ${r.flag || ""} ${esc(r.name || "")} · ${activeLabel(f.last_active)}</p>
+    <div class="vscene"></div>
+    <div class="bstats"><span>🔥 <b>${f.streak || 0}</b> wk streak</span><span>🎯 <b>${f.goal_pct || 0}%</b> goals</span><span>✅ <b>${f.week_steps || 0}</b> this week</span></div>
+    <div class="row2"><button class="btn ghost sm" id="peek">🏠 Peek inside</button><button class="btn sm" id="vcheer">💌 Cheer</button><button class="btn ghost sm" id="vnudge" ${sentToday(uid, "nudge") ? "disabled" : ""}>👋 Nudge</button></div>
+    <h3>Recent wins</h3>${S.visitFeed.length ? S.visitFeed.map(feedRow).join("") : `<p class="small">No wins posted yet. A cheer might help 💛</p>`}
     <button class="link danger" id="unfriend">Remove buddy</button>`, s => {
+    draw(s);
+    s.querySelector("#peek").onclick = () => { inside = !inside; draw(s); };
+    s.querySelector("#vcheer").onclick = () => noteSheet(uid, "cheer");
+    s.querySelector("#vnudge").onclick = () => noteSheet(uid, "nudge");
+    bindKudos(s);
     s.querySelector("#unfriend").onclick = async () => { if (!confirm(`Remove ${f.display_name} as a buddy?`)) return; await sb.from("friendships").delete().eq("id", f.fid); closeSheet(); await loadAll(); renderShell(); };
   }, true);
+}
+
+// live updates: cheers, nudges and kudos arrive while the app is open
+function subscribeLive() {
+  if (S.live) return;
+  S.live = sb.channel("me-" + S.user.id)
+    .on("postgres_changes", { event: "INSERT", schema: "public", table: "notes", filter: `to_user=eq.${S.user.id}` }, p => {
+      if (S.notes.some(n => n.id === p.new.id)) return; S.notes.unshift(p.new);
+      const who = S.people[p.new.from_user]?.display_name || "A buddy";
+      toast(p.new.kind === "nudge" ? `👋 ${who}: ${p.new.text}` : `💌 ${who}: ${p.new.text}`);
+      if (!document.querySelector(".sheetbg") && !document.querySelector(".deco.dragging")) renderShell();
+    })
+    .on("postgres_changes", { event: "INSERT", schema: "public", table: "kudos", filter: `to_user=eq.${S.user.id}` }, p => {
+      if (S.kudos.some(k => k.id === p.new.id) || p.new.from_user === S.user.id) return; S.kudos.push(p.new);
+      toast(`${S.people[p.new.from_user]?.display_name || "A buddy"} gave you ${p.new.emoji}`);
+      if (S.tab === "buddies" && !document.querySelector(".sheetbg")) renderShell();
+    })
+    .on("postgres_changes", { event: "INSERT", schema: "public", table: "activity" }, p => {
+      if (S.feed.some(a => a.id === p.new.id) || !S.people[p.new.user_id]) return; S.feed.unshift(p.new);
+      if (S.tab === "buddies" && !document.querySelector(".sheetbg")) renderShell();
+    }).subscribe();
 }
 
 // ---------- common room ----------
 async function renderRoom() {
   if (!S.rooms.length) {
-    $("#view").innerHTML = `<section class="pad"><h2>Common room</h2><div class="card note"><p>A shared space for you and your buddies. Everyone decorates it with the soles they earn from their goals.</p></div>
+    $("#view").innerHTML = `<section class="pad"><h2>Common room</h2><p class="sub">A shared casita for you and your buddies. Everyone furnishes it with the soles they earn from their goals.</p>
       <form id="newRoom" class="card"><label class="lbl" for="rn">Room name</label><input id="rn" maxlength="30" required placeholder="The Clubhouse">
-      <label class="lbl" for="re">Setting</label><select id="re">${Object.entries(ENVIRONMENTS).map(([k, e]) => `<option value="${k}">${e.emoji} ${e.label}</option>`).join("")}</select><button class="btn wide">Create our room</button></form>
+      <input type="hidden" id="re" value="mountains"><button class="btn wide">Create our room</button></form>
       <p class="small">Got invited? Rooms your buddies add you to show up here automatically.</p></section>`;
     $("#newRoom").onsubmit = async e => {
       e.preventDefault();
@@ -576,7 +741,7 @@ async function renderRoom() {
 }
 function drawRoom() {
   const r = S.room, n = S.roomMembers.length;
-  const animals = S.roomMembers.map((m, i) => ({ kind: m.animal, x: n === 1 ? 45 : 8 + i * (80 / Math.max(1, n - 1)), mood: "happy", label: m.id === S.user.id ? "You" : m.display_name }));
+  const animals = S.roomMembers.slice(0, 6).map((m, i) => ({ kind: m.animal, x: 2 + i * 14, label: m.id === S.user.id ? "You" : m.display_name }));
   const mine = S.roomItems.filter(i => i.user_id === S.user.id).length;
   const roomFeed = S.feed.filter(a => a.room_id === r.id).slice(0, 12);
   const invitable = S.friends.filter(f => !S.roomMembers.some(m => m.id === f.id));
@@ -584,7 +749,7 @@ function drawRoom() {
   v.innerHTML = `<section class="pad">
     ${S.rooms.length > 1 ? `<div class="chips">${S.rooms.map(x => `<button class="chip ${x.id === r.id ? "on" : ""}" data-room="${x.id}">${esc(x.name)}</button>`).join("")}</div>` : ""}
     <h2>${esc(r.name)}</h2>
-    ${sceneHTML({ id: "roomScene", env: r.environment, vibe: S.profile.vibe, level: 0, editable: S.edit, items: S.roomItems.map(i => ({ ...i, by: i.user_id === S.user.id ? "you" : S.people[i.user_id]?.display_name })), animals })}
+    ${roomHTML({ id: "roomScene", level: 6, editable: S.edit, items: S.roomItems.map(i => ({ ...i, by: i.user_id === S.user.id ? "you" : S.people[i.user_id]?.display_name })), animals })}
     <p class="small">${S.roomItems.length} decorations · ${mine} from you · ${n} ${n === 1 ? "member" : "members"}</p>
     <div class="row2"><button class="btn" id="contrib">🎁 Add a decoration</button><button class="btn ghost" id="editR">${S.edit ? "✓ Done moving" : "✋ Move mine"}</button></div>
     <h3>Who's here</h3><div class="members">${S.roomMembers.map(m => `<span>${animalSVG(m.animal)}${esc(m.id === S.user.id ? "You" : m.display_name)}</span>`).join("")}</div>
@@ -594,11 +759,11 @@ function drawRoom() {
   </section>`;
   app.querySelectorAll("[data-room]").forEach(b => b.onclick = () => { S.room = S.rooms.find(x => x.id === b.dataset.room); S.edit = false; renderShell(); });
   $("#contrib").onclick = () => openShop(async (emoji, cost) => {
-    const { data, error } = await sb.from("room_items").insert({ room_id: r.id, user_id: S.user.id, item: emoji, cost, x: 20 + Math.random() * 60, y: 55 + Math.random() * 25 }).select().single();
+    const { data, error } = await sb.from("room_items").insert({ room_id: r.id, user_id: S.user.id, item: emoji, cost, x: 20 + Math.random() * 60, y: isWall(emoji) ? 20 + Math.random() * 10 : 58 + Math.random() * 14 }).select().single();
     if (error) return toast("Couldn't add it. Try again.");
     S.myRoomSpend += cost; if (!S.roomItems.some(i => i.id === data.id)) S.roomItems.push(data);
-    log("room", `added a ${decoName(emoji).toLowerCase()} ${emoji} to ${r.name}`, r.id).then(async () => { const { data: a } = await sb.from("activity").select("*").order("created_at", { ascending: false }).limit(40); S.feed = a || S.feed; drawRoom(); });
-    S.edit = true; refreshTop(); drawRoom(); toast(`${decoName(emoji)} added to ${r.name}! 🎁`);
+    log("room", `added a ${itemName(emoji).toLowerCase()} to ${r.name}`, r.id).then(async () => { const { data: a } = await sb.from("activity").select("*").order("created_at", { ascending: false }).limit(40); S.feed = a || S.feed; drawRoom(); });
+    S.edit = true; refreshTop(); drawRoom(); toast(`${itemName(emoji)} added to ${r.name}! 🎁`);
   });
   $("#editR").onclick = () => { S.edit = !S.edit; drawRoom(); };
   const inv = $("#inv"); if (inv) inv.onsubmit = async e => {
@@ -615,7 +780,7 @@ function drawRoom() {
     Object.assign(it, { x, y }); await sb.from("room_items").update({ x, y }).eq("id", id);
   }, id => {
     const it = S.roomItems.find(i => i.id === id), mine = it.user_id === S.user.id;
-    sheet(`<h3>${it.item} ${esc(decoName(it.item))}</h3><p>Added by ${esc(mine ? "you" : S.people[it.user_id]?.display_name || "a buddy")} · ${ago(it.created_at)}</p>${mine ? `<div class="row2"><button class="btn ghost" data-close>Keep it</button><button class="btn" id="take">Take it back (+${it.cost})</button></div>` : `<button class="btn wide" data-close>Love it 💛</button>`}`, s => {
+    sheet(`<h3>${esc(itemName(it.item))}</h3><p>Added by ${esc(mine ? "you" : S.people[it.user_id]?.display_name || "a buddy")} · ${ago(it.created_at)}</p>${mine ? `<div class="row2"><button class="btn ghost" data-close>Keep it</button><button class="btn" id="take">Take it back (+${it.cost})</button></div>` : `<button class="btn wide" data-close>Love it 💛</button>`}`, s => {
       const t = s.querySelector("#take"); if (t) t.onclick = async () => { await sb.from("room_items").delete().eq("id", id); S.roomItems = S.roomItems.filter(i => i.id !== id); S.myRoomSpend -= it.cost; closeSheet(); refreshTop(); drawRoom(); };
     });
   });
