@@ -66,7 +66,7 @@ function renderLogin(email = "", mode = "signup") {
   applyTheme({ vibe: "dreamy" });
   const up = mode === "signup";
   app.innerHTML = `<main class="login">
-    <div class="hero">${animalSVG("alpaca", { hat: "#8C5BFF" })}</div>
+    <div class="hero"><svg viewBox="-50 -175 120 180" aria-hidden="true">${pet(false, 0)}</svg></div>
     <h1>Mi Pachi</h1><p class="sub">Grow your goals, build your little world, and cheer on your friends.</p>
     <form id="authF" class="card">
       <h2 style="font-size:20px">${up ? "Create your account" : "Welcome back"}</h2>
@@ -95,7 +95,7 @@ function renderLogin(email = "", mode = "signup") {
 
 // ---------- data ----------
 async function boot() {
-  app.innerHTML = `<div class="loading">${animalSVG("alpaca")}<p>Waking Pachi up…</p></div>`;
+  app.innerHTML = `<div class="loading"><svg viewBox="-50 -175 120 180" aria-hidden="true">${pet(false, 0)}</svg><p>Waking Pachi up…</p></div>`;
   const { data: p, error } = await sb.from("profiles").select("*").eq("id", S.user.id).single();
   if (error || !p) { toast("Couldn't load your profile. Pull down to refresh."); return; }
   S.profile = p; applyTheme(p);
