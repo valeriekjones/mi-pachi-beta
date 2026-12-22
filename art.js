@@ -22,10 +22,11 @@ export function animalSVG(kind, opts = {}) {
   let s = "";
   switch (kind) {
     case "alpaca":
-      s = `<ellipse cx="50" cy="86" rx="26" ry="12" fill="${b}"/><rect x="38" y="44" width="24" height="40" rx="12" fill="${b}"/>
-        <ellipse cx="36" cy="22" rx="5" ry="10" fill="${b}" transform="rotate(-15 36 22)"/><ellipse cx="64" cy="22" rx="5" ry="10" fill="${b}" transform="rotate(15 64 22)"/>
-        <ellipse cx="50" cy="48" rx="20" ry="20" fill="${b}"/><circle cx="50" cy="30" r="9" fill="${b}"/><circle cx="43" cy="32" r="7" fill="${b}"/><circle cx="57" cy="32" r="7" fill="${b}"/>
-        <ellipse cx="50" cy="60" rx="9" ry="7" fill="${c}"/>${eyes(d, 48)}${cheeks(56)}<path d="M47 60 Q50 63 53 60" stroke="${d}" stroke-width="2" fill="none" stroke-linecap="round"/>`;
+      s = `<ellipse cx="50" cy="90" rx="30" ry="12" fill="${b}"/><circle cx="34" cy="86" r="9" fill="${b}"/><circle cx="66" cy="86" r="9" fill="${b}"/><circle cx="50" cy="82" r="10" fill="${b}"/>
+        <rect x="40" y="48" width="20" height="38" rx="10" fill="${b}"/><circle cx="42" cy="66" r="5" fill="${b}"/><circle cx="58" cy="72" r="5" fill="${b}"/>
+        <path d="M33 30 L29 14 L40 24 Z" fill="${b}"/><path d="M67 30 L71 14 L60 24 Z" fill="${b}"/><path d="M33 27 L31 19 L37 24 Z" fill="${c}"/><path d="M67 27 L69 19 L63 24 Z" fill="${c}"/>
+        <ellipse cx="50" cy="40" rx="17" ry="17" fill="${b}"/><circle cx="50" cy="22" r="7" fill="${b}"/><circle cx="43" cy="24" r="6" fill="${b}"/><circle cx="57" cy="24" r="6" fill="${b}"/>
+        <ellipse cx="50" cy="51" rx="10" ry="8" fill="${c}"/>${eyes(d, 39)}${cheeks(46)}<path d="M48 49 L52 49" stroke="${d}" stroke-width="2" stroke-linecap="round"/><path d="M50 49 L50 52 M47 53 Q50 56 53 53" stroke="${d}" stroke-width="2" fill="none" stroke-linecap="round"/>`;
       break;
     case "cat":
       s = `<ellipse cx="50" cy="84" rx="24" ry="14" fill="${b}"/><path d="M28 36 L32 12 L46 30 Z" fill="${b}"/><path d="M72 36 L68 12 L54 30 Z" fill="${b}"/><path d="M33 30 L34 19 L42 29 Z" fill="${c}"/><path d="M67 30 L66 19 L58 29 Z" fill="${c}"/>
@@ -59,7 +60,7 @@ export function animalSVG(kind, opts = {}) {
         ${eyes(d, 42)}<path d="M45 49 L55 49 L50 55 Z" fill="#FFB400"/>${cheeks(50)}<ellipse cx="38" cy="95" rx="8" ry="3.5" fill="#FFB400"/><ellipse cx="62" cy="95" rx="8" ry="3.5" fill="#FFB400"/>`;
       break;
   }
-  const hat = opts.hat ? `<path d="M30 26 Q50 2 70 26 Z" fill="${opts.hat}"/><rect x="28" y="23" width="44" height="6" rx="3" fill="#FFB400"/><circle cx="50" cy="6" r="5" fill="#29D3C2"/>` : "";
+  const hat = opts.hat ? `<path d="M32 28 Q50 4 68 28 Z" fill="${opts.hat}"/><rect x="30" y="25" width="40" height="6" rx="3" fill="#FFB400"/><circle cx="50" cy="8" r="5" fill="#29D3C2"/>` : "";
   return `<svg viewBox="0 0 100 100" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${a.label}">${s}${kind === "alpaca" ? hat : ""}</svg>`;
 }
 
@@ -81,8 +82,8 @@ export const VIBES = {
 
 // Full-width scene background, viewBox 0 0 400 260
 export function sceneSVG(env, vibe) {
-  const v = VIBES[vibe] || VIBES.sunny, night = vibe === "night";
-  const sky = `<defs><linearGradient id="sky" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${v.sky[0]}"/><stop offset="1" stop-color="${v.sky[1]}"/></linearGradient></defs><rect width="400" height="260" fill="url(#sky)"/>`;
+  const v = VIBES[vibe] || VIBES.sunny, night = vibe === "night", gid = "sky" + Math.random().toString(36).slice(2, 8);
+  const sky = `<defs><linearGradient id="${gid}" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="${v.sky[0]}"/><stop offset="1" stop-color="${v.sky[1]}"/></linearGradient></defs><rect width="400" height="260" fill="url(#${gid})"/>`;
   const sun = night ? `<circle cx="330" cy="50" r="18" fill="#FFF6C8"/><circle cx="338" cy="45" r="16" fill="${v.sky[0]}"/>` + Array.from({ length: 18 }, (_, i) => `<circle cx="${(i * 73) % 400}" cy="${(i * 37) % 120 + 8}" r="${i % 3 ? 1 : 1.6}" fill="#fff" opacity=".8"/>`).join("") : `<circle cx="330" cy="52" r="22" fill="#FFE27A" opacity=".95"/>`;
   const cloud = night ? "" : `<g fill="#fff" opacity=".85"><ellipse cx="80" cy="50" rx="26" ry="10"/><ellipse cx="96" cy="44" rx="16" ry="10"/><ellipse cx="220" cy="34" rx="20" ry="8"/></g>`;
   let g = "";
