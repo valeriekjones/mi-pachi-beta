@@ -161,6 +161,16 @@ main section{padding:18px 0 40px}
 #toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translate(-50%,20px);background:#2B1B3D;color:#fff;font-weight:800;padding:12px 18px;border-radius:16px;opacity:0;pointer-events:none;transition:.25s;z-index:60;max-width:90vw;text-align:center;box-shadow:0 4px 0 rgba(0,0,0,.25)}
 #toast.on{opacity:1;transform:translate(-50%,0)}
 .confetti{position:fixed;inset:0;pointer-events:none;z-index:40}.confetti i{position:absolute;top:-10px;width:9px;height:14px;border-radius:3px;animation:cfall 1.8s ease-in forwards}@keyframes cfall{to{transform:translateY(105vh) rotate(540deg)}}
+
+/* isometric rooms */
+.isoroom{position:relative;margin:8px -8px 4px}.isosvg{width:100%;height:auto;display:block;overflow:visible}
+.isosvg.editing{touch-action:none}.isosvg .it{cursor:pointer}.isosvg.editing .it:not(.theirs){cursor:grab}.isosvg .it.bad{opacity:.45}
+.isosvg .it.sel{filter:drop-shadow(0 0 3px #FFB400)}
+.ipet{transition:transform 1.2s ease-in-out;cursor:pointer}.ipet .face{transition:transform .25s}.ipet .emote{font-family:Fredoka,sans-serif;font-size:15px;fill:#E6007E;font-weight:600}
+body:not(.day) .ipet .emote{fill:#FFE066}.ipet .lbl{font-size:10px;font-weight:800;fill:#2B1B3D;paint-order:stroke;stroke:#fff;stroke-width:3px}
+.hop{animation:hop2 .6s cubic-bezier(.3,1.6,.5,1)}@keyframes hop2{40%{transform:translateY(-18px)}}
+.isotool{display:flex;flex-wrap:wrap;align-items:center;gap:8px;background:var(--card);border-radius:18px;padding:8px 12px;margin:6px 8px;box-shadow:0 4px 0 rgba(0,0,0,.18)}.isotool b{flex:1 1 100%;font-family:Fredoka,sans-serif;font-weight:600}.isotool .btn{flex:1}
+.skin{width:76px;height:64px}.skin svg{width:100%;height:100%}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>

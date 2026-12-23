@@ -2,7 +2,8 @@ import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js
 import { CONFIG } from "./config.js";
 import { ANIMALS, ENVIRONMENTS, VIBES, DECOR, animalSVG, sceneSVG, houseSVG } from "./art.js";
 import { activeSeason, seasonItem } from "./seasons.js";
-import { planetSVG, interiorSVG, furnSVG, FURN, furnName, isWall, ADDONS, addonName, addonSVG, isSky, pet, tod, skyCSS, stageFor, potSVG } from "./globe.js";
+import { isoRoomSVG, itemThumb, FURN3, furn3Name, isWall3, foot, actionOf, blocked, freeSpot, wallSlotOK, walkable, WALLPAPERS, FLOORS, skinOf, bestFree, roomSize, wallPiece, P as isoP } from "./iso.js";
+import { planetSVG, ADDONS, addonName, addonSVG, isSky, pet, tod, skyCSS, stageFor, potSVG } from "./globe.js";
 import { REGIONS, ANIMAL_INFO, lesson, dayNumber } from "./regions.js";
 const aLabel = k => (ANIMAL_INFO[k] || { label: "Buddy" }).label;
 const LESSON_PTS = 5, WEEK_PTS = 15;
@@ -26,7 +27,7 @@ function earned() {
 }
 // free decorations: one per finished goal and one per level reached
 const freeEarned = () => S.goals.filter(g => g.done).length + (S.profile?.level || 1) - 1;
-const freeLeft = () => Math.max(0, freeEarned() - S.house.filter(i => i.cost === 0).length);
+const freeLeft = () => Math.max(0, freeEarned() - S.house.filter(i => i.cost === 0 && i.spot !== "own").length);
 function weekKey(d = new Date()) { const x = new Date(d); const day = (x.getDay() + 6) % 7; x.setDate(x.getDate() - day); return x.getFullYear() + "-" + String(x.getMonth() + 1).padStart(2, "0") + "-" + String(x.getDate()).padStart(2, "0"); }
 function weekStreak() {
   const have = new Set(S.weeks.map(w => w.week)); let n = 0, d = new Date();
@@ -119,7 +120,7 @@ async function loadAll() {
   S.myRoomSpend = (ri.data || []).reduce((a, i) => a + i.cost, 0);
   const fr = f.data || [];
   const ids = [...new Set(fr.flatMap(x => [x.requester, x.addressee]).filter(x => x !== me))];
-  const { data: people } = ids.length ? await sb.from("profiles").select("id,display_name,animal,animal_name,environment,vibe,level,last_active,region,streak,goal_pct,week_steps").in("id", ids) : { data: [] };
+  const { data: people } = ids.length ? await sb.from("profiles").select("id,display_name,animal,animal_name,environment,vibe,level,last_active,region,streak,goal_pct,week_steps,wallpaper,flooring").in("id", ids) : { data: [] };
   const P = Object.fromEntries((people || []).map(x => [x.id, x]));
   S.friends = fr.filter(x => x.status === "accepted").map(x => ({ ...P[x.requester === me ? x.addressee : x.requester], fid: x.id })).filter(x => x.id);
   S.incoming = fr.filter(x => x.status === "pending" && x.addressee === me).map(x => ({ ...P[x.requester], fid: x.id })).filter(x => x.id);
@@ -263,7 +264,7 @@ function daysAway() {
 }
 function myPlanet(jump) {
   const p = S.profile, r = REGIONS[p.region] || {};
-  return planetSVG({ id: "planet", level: p.level, pct: goalPct() / 100, cats: catPots(), animal: p.animal, svgOf: animalSVG, items: S.house.filter(i => i.spot !== "in").map(i => i.item),
+  return planetSVG({ id: "planet", level: p.level, pct: goalPct() / 100, cats: catPots(), animal: p.animal, svgOf: animalSVG, items: S.house.filter(i => !i.spot || i.spot === "out").map(i => i.item),
     t: tod(p.vibe), care: careLevel(), peru: p.region === "andes", flag: r.flag || "", season: activeSeason(), jump, caption: "",
     label: `Your planet. ${p.animal_name} stands on it, your casita is at level ${p.level}, and each flower pot blooms as you finish steps in one of your areas.` });
 }
@@ -336,27 +337,121 @@ function bindLesson() {
   const t = $("#locT"); if (t) t.onchange = async () => { S.profile.learn_local = t.checked; await sb.from("profiles").update({ learn_local: t.checked }).eq("id", S.user.id); redraw(); };
 }
 
-// ---------- inside the casita ----------
-function roomHTML({ id, level, items, editable, animals }) {
-  return `<div class="inroom" id="${id}">${interiorSVG(level, tod(S.profile.vibe), REGIONS[S.profile.region]?.flag || "")}
-    ${(animals || []).map((a, i) => `<div class="inpet" style="left:${a.x}%">${a.kind === "alpaca" ? `<svg viewBox="-50 -175 120 180" aria-hidden="true">${pet(false, 0)}</svg>` : animalSVG(a.kind)}${a.label ? `<span class="tag">${esc(a.label)}</span>` : ""}</div>`).join("")}
-    ${items.map(it => `<button class="deco fur ${editable ? "drag" : ""} ${isWall(it.item) ? "wall" : ""}" data-id="${it.id}" style="left:${it.x}%;top:${it.y}%" aria-label="${esc(itemName(it.item))}${it.by ? `, added by ${esc(it.by)}` : ""}">${furnSVG(it.item)}</button>`).join("")}
-  </div>`;
+// ---------- inside the casita: isometric rooms ----------
+const itemName = id => furn3Name(id) || addonName(id) || seasonItem(id)?.item[1] || decoName(id);
+const petArt = kind => kind === "alpaca" ? `<g transform="translate(-5 0) scale(.5)">${pet(false, 0)}</g>` : `<svg x="-32" y="-62" width="64" height="64" viewBox="0 0 100 100">${animalSVG(kind).replace(/^<svg[^>]*>/, "").replace(/<\/svg>$/, "")}</svg>`;
+const curWall = p => p?.wallpaper || bestFree(WALLPAPERS, p?.level || 1)[0];
+const curFloor = p => p?.flooring || bestFree(FLOORS, p?.level || 1)[0];
+const ownsSkin = (kind, id) => { const list = kind === "w" ? WALLPAPERS : FLOORS, x = skinOf(list, id); return !!x && ((x[3] && x[3] <= S.profile.level) || S.house.some(i => i.spot === "own" && i.item === `${kind}:${id}`)); };
+// fit older or overlapping pieces onto the grid
+function fitGrid(items, N, save) {
+  const placed = [];
+  for (const it of items) {
+    it.rot = it.rot ? 1 : 0;
+    const wall = isWall3(it.item), int = Number.isInteger(+it.x) && Number.isInteger(+it.y);
+    const ok = int && (wall ? (+it.y === 0 || +it.y === 1) && wallSlotOK(placed, N, +it.x, +it.y) : !blocked(placed, N, it.item, +it.x, +it.y, it.rot));
+    if (ok) { it.x = +it.x; it.y = +it.y; }
+    else { const sp = freeSpot(placed, N, it.item, it.rot); if (!sp) { it.stored = true; continue; } Object.assign(it, sp); save && save(it, sp); }
+    it.stored = false; placed.push(it);
+  }
+  return placed;
 }
-const itemName = id => furnName(id) || addonName(id) || seasonItem(id)?.item[1] || decoName(id);
+/* cfg: N, wall, floor, items, petKind, others, editable, canEdit(it), save(it, patch), remove(it), tap(it), label */
+function mountIsoRoom(el, cfg) {
+  const reduce = matchMedia("(prefers-reduced-motion: reduce)").matches;
+  const items = fitGrid(cfg.items, cfg.N, cfg.save);
+  const spots = walkable(items, cfg.N);
+  let sel = null, petPos = cfg.petKind ? (cfg.petPos || spots[Math.floor(spots.length / 2)] || [0, 0]).slice(0, 2) : null, petZ = 0, flip = false;
+  if (petPos && !spots.some(([a, b]) => a === petPos[0] && b === petPos[1])) petPos = (spots[0] || [0, 0]).slice();
+  const others = (cfg.others || []).map((o, i) => { const s = spots[(spots.length - 1 - i * 3 + spots.length * 4) % Math.max(1, spots.length)] || [i, 0]; return { a: s[0], b: s[1], html: petArt(o.kind), label: esc(o.label || "") }; });
+  const draw = () => {
+    el.innerHTML = isoRoomSVG({ N: cfg.N, wall: cfg.wall, floor: cfg.floor, items: items.map(i => ({ ...i, mine: cfg.canEdit ? cfg.canEdit(i) : true })), t: tod(S.profile.vibe), editable: cfg.editable, sel, label: cfg.label,
+      pet: petPos ? { a: petPos[0], b: petPos[1], z: petZ, flip, html: petArt(cfg.petKind) } : null, others }) +
+      (sel ? (() => { const it = items.find(i => i.id === sel); return it ? `<div class="isotool"><b>${esc(itemName(it.item))}</b>${isWall3(it.item) ? "" : `<button class="btn ghost sm" id="turnIt">↻ Turn</button>`}<button class="btn ghost sm" id="awayIt">Put away</button><button class="btn sm" id="selDone">Done</button></div>` : ""; })() : "");
+    const svg = el.querySelector("svg"); svg.classList.toggle("editing", !!cfg.editable);
+    bind(svg);
+    const tb = el.querySelector(".isotool"); if (tb) {
+      const it = items.find(i => i.id === sel);
+      tb.querySelector("#selDone").onclick = () => { sel = null; draw(); };
+      tb.querySelector("#awayIt").onclick = () => cfg.remove(it);
+      const turn = tb.querySelector("#turnIt"); if (turn) turn.onclick = async () => {
+        const r = 1 - it.rot; if (blocked(items, cfg.N, it.item, it.x, it.y, r, it.id)) return toast("No room to turn it here. Move it first.");
+        it.rot = r; draw(); await cfg.save(it, { rot: r });
+      };
+    }
+  };
+  const toGrid = (svg, e) => { const pt = svg.createSVGPoint(); pt.x = e.clientX; pt.y = e.clientY; const p = pt.matrixTransform(svg.getScreenCTM().inverse()); return { a: (p.x / 32 + p.y / 16) / 2, b: (p.y / 16 - p.x / 32) / 2 }; };
+  function bind(svg) {
+    svg.querySelectorAll(".it").forEach(g => g.onpointerdown = ev => {
+      const it = items.find(i => i.id === g.dataset.id); if (!it) return;
+      if (!cfg.editable || (cfg.canEdit && !cfg.canEdit(it))) { g.onpointerup = () => cfg.tap(it); return; }
+      ev.preventDefault(); g.setPointerCapture(ev.pointerId);
+      const st = toGrid(svg, ev), wall = isWall3(it.item); let moved = false, nx = it.x, ny = it.y, ok = true;
+      g.onpointermove = e => {
+        const c = toGrid(svg, e);
+        if (wall) { const side = c.a < c.b ? 0 : 1; nx = Math.max(0, Math.min(cfg.N - 1, Math.floor(side ? c.a : c.b))); ny = side; ok = wallSlotOK(items, cfg.N, nx, ny, it.id); g.innerHTML = wallPiece(it.item, ny, nx); }
+        else { nx = it.x + Math.round(c.a - st.a); ny = it.y + Math.round(c.b - st.b); ok = !blocked(items, cfg.N, it.item, nx, ny, it.rot, it.id); const [x, y] = isoP(nx, ny); g.setAttribute("transform", `translate(${x} ${y})`); }
+        if (nx !== it.x || ny !== it.y) moved = true;
+        g.classList.toggle("bad", !ok);
+      };
+      g.onpointerup = async () => {
+        g.onpointermove = null;
+        if (!moved) { sel = sel === it.id ? null : it.id; return draw(); }
+        if (!ok) { toast("Doesn't fit there"); return draw(); }
+        it.x = nx; it.y = ny; sel = it.id; draw(); await cfg.save(it, { x: nx, y: ny });
+      };
+    });
+    const me = svg.querySelector(".ipet.me"); if (me) me.onclick = () => emote(svg, ["¡Hola!", "♥", "Hi!", "✨"][Math.floor(Math.random() * 4)], true);
+  }
+  function emote(svg, txt, hop) {
+    const me = svg.querySelector(".ipet.me"); if (!me) return; const e = me.querySelector(".emote"); e.textContent = txt;
+    if (hop) { const b = me.querySelector(".bob"); b.classList.remove("hop"); void b.getBBox(); b.classList.add("hop"); }
+  }
+  function step() {
+    const svg = el.querySelector("svg"); if (!svg || !el.isConnected) return clearInterval(timer);
+    if (cfg.editable || document.hidden || !petPos) return;
+    const me = svg.querySelector(".ipet.me"); if (!me) return;
+    let tgt = null, z = 0, mood = "";
+    const acts = items.filter(i => actionOf(i.item));
+    if (acts.length && Math.random() < .3) {
+      const it = acts[Math.floor(Math.random() * acts.length)], act = actionOf(it.item), [w, d] = foot(it.item, it.rot);
+      if (act === "nap" || act === "sit") { tgt = [it.x + (w - 1) / 2, it.y + (d - 1) / 2]; z = it.item === "bed" ? 22 : it.item === "sofa" ? 18 : 14; mood = act === "nap" ? "z z z" : "♥"; }
+      else { const near = [[it.x + w, it.y], [it.x, it.y + d], [it.x - 1, it.y], [it.x, it.y - 1]].find(([a, b]) => spots.some(s => s[0] === a && s[1] === b)); if (near) { tgt = near; mood = { dance: "♪", work: "💻", watch: "★" }[act] || ""; } }
+    }
+    if (!tgt) { const near = spots.filter(([a, b]) => Math.abs(a - petPos[0]) + Math.abs(b - petPos[1]) <= 2 && !(a === petPos[0] && b === petPos[1])); if (!near.length) return; tgt = near[Math.floor(Math.random() * near.length)]; }
+    const [ox] = isoP(petPos[0] + .5, petPos[1] + .5), [x, y] = isoP(tgt[0] + .5, tgt[1] + .5, z);
+    flip = x < ox; petPos = tgt.slice(); petZ = z; S.petPos = petPos;
+    me.querySelector(".face").style.transform = flip ? "scale(-1,1)" : "";
+    me.querySelector(".emote").textContent = "";
+    me.style.transform = `translate(${x}px,${y}px)`;
+    setTimeout(() => {
+      if (!me.isConnected) return; const k = petPos[0] + petPos[1] + 1.6 + (z ? 1 : 0); me.dataset.k = k;
+      const layer = me.parentNode, next = [...layer.children].find(n => n !== me && +n.dataset.k > k);
+      layer.insertBefore(me, next || null); me.querySelector(".emote").textContent = mood;
+    }, 1250);
+  }
+  draw();
+  const timer = cfg.petKind && !reduce ? setInterval(step, 3600) : null;
+  return { redraw: draw };
+}
+
 function renderInside() {
-  const p = S.profile, inside = S.house.filter(i => i.spot === "in");
+  const p = S.profile, N = roomSize(p.level), inside = S.house.filter(i => i.spot === "in"), next = p.level < 4 ? 4 : p.level < 7 ? 7 : 0;
   $("#view").innerHTML = `<section>
-    <div class="lh2"><button class="link back" id="goOut">‹ Back outside</button><span class="small">Level ${p.level} casita</span></div>
+    <div class="lh2"><button class="link back" id="goOut">‹ Back outside</button><span class="small">${N}×${N} room${next ? ` · bigger at level ${next}` : ""}</span></div>
     <h2>Inside ${esc(p.animal_name)}'s casita</h2>
-    ${roomHTML({ id: "inRoom", level: p.level, items: inside, editable: S.edit, animals: [{ kind: p.animal, x: 72 }] })}
-    <div class="row2"><button class="btn" id="furn">🛋️ Add furniture${freeLeft() ? ` · ${freeLeft()} free` : ""}</button><button class="btn ghost" id="editI">${S.edit ? "✓ Done" : "✋ Move things"}</button></div>
-    <p class="small">${inside.length ? `${inside.length} thing${inside.length > 1 ? "s" : ""} inside. Tap one to put it away.` : "It's a little empty in here. Your house walls, floor and windows upgrade every level too."}</p>
+    <div class="isoroom" id="inRoom"></div>
+    <div class="row2"><button class="btn" id="furn">🛋️ Decorate${freeLeft() ? ` · ${freeLeft()} free` : ""}</button><button class="btn ghost" id="editI">${S.edit ? "✓ Done" : "✋ Move things"}</button></div>
+    <p class="small" id="inHint">${S.edit ? "Drag a piece to move it. Tap one to turn it or put it away." : `Tap ${esc(p.animal_name)} to say hi. Add a bed, sofa or record player and watch what happens.`}</p>
   </section>`;
   $("#goOut").onclick = () => { S.inside = false; S.edit = false; renderShell(); };
   $("#furn").onclick = () => openShop("in");
   $("#editI").onclick = () => { S.edit = !S.edit; renderShell(); };
-  makeDraggable($("#inRoom"), async (id, x, y) => { const it = S.house.find(i => i.id === id); Object.assign(it, { x, y }); await sb.from("house_items").update({ x, y }).eq("id", id); }, id => putAwaySheet(id));
+  mountIsoRoom($("#inRoom"), { N, wall: curWall(p), floor: curFloor(p), items: inside, petKind: p.animal, petPos: S.petPos, editable: S.edit, label: `Inside ${p.animal_name}'s casita`,
+    save: async (it, patch) => { Object.assign(it, patch); await sb.from("house_items").update(patch).eq("id", it.id); },
+    remove: it => putAwaySheet(it.id), tap: it => toast(itemName(it.item)) });
+  const stored = inside.filter(i => i.stored).length;
+  if (stored) $("#inHint").textContent += ` ${stored} piece${stored > 1 ? "s are" : " is"} in storage until your room grows.`;
 }
 function putAwaySheet(id) {
   const it = S.house.find(i => i.id === id);
@@ -365,23 +460,30 @@ function putAwaySheet(id) {
   });
 }
 
-// ---------- decorate catalog (outside add-ons, inside furniture) ----------
-const thumb = (id, where) => where === "in" ? furnSVG(id) : ADDONS.some(a => a[0] === id) ? `<svg viewBox="${isSky(id) ? "-90 -100 180 200" : "-55 -90 110 100"}" aria-hidden="true">${addonSVG(id)}</svg>` : `<span class="emo">${id}</span>`;
+// ---------- decorate catalog (planet add-ons, furniture, wallpaper, floors) ----------
+const thumb = (id, where) => where === "in" ? itemThumb(id) : ADDONS.some(a => a[0] === id) ? `<svg viewBox="${isSky(id) ? "-90 -100 180 200" : "-55 -90 110 100"}" aria-hidden="true">${addonSVG(id)}</svg>` : `<span class="emo">${id}</span>`;
+const skinThumb = (kind, id) => `<div class="skin">${isoRoomSVG({ N: 2, wall: kind === "w" ? id : curWall(S.profile), floor: kind === "f" ? id : curFloor(S.profile), items: [], t: "day" })}</div>`;
 function openShop(where) {
   const cb = typeof where === "function" ? where : null, spot = cb ? "in" : where;
   const season = activeSeason(), b = balance(), free = cb ? 0 : freeLeft();
-  const main = spot === "in" ? FURN.map(f => [f[0], f[1], f[2]]) : ADDONS.map(a => [a[0], a[1], a[2]]);
-  const tabs = [...(free ? [["free", `🎁 Free (${free})`]] : []), ...(season ? [["limited", `${season.emoji} Limited`]] : []), ["main", spot === "in" ? "🛋️ Furniture" : "🏕️ Planet add-ons"], ["little", "✨ Little things"]];
+  const main = spot === "in" ? FURN3.map(f => [f[0], f[1], f[2]]) : ADDONS.map(a => [a[0], a[1], a[2]]);
+  const tabs = [...(free ? [["free", `🎁 Free (${free})`]] : []), ...(season ? [["limited", `${season.emoji} Limited`]] : []), ["main", spot === "in" ? "🛋️ Furniture" : "🏕️ Planet add-ons"],
+    ...(spot === "in" && !cb ? [["walls", "🖼️ Walls"], ["floors", "🟫 Floors"]] : []), ["little", "✨ Little things"]];
   let cur = tabs[0][0];
   const items = k => k === "free" ? main.map(([id, n]) => [id, n, 0]) : k === "limited" ? season.items.map(i => [i[0], i[1], i[2]]) : k === "main" ? main : DECOR.map(d => [d[0], d[1], d[2]]);
   const placed = S.house.filter(i => (i.spot || "out") === spot);
+  const skins = kind => { const list = kind === "w" ? WALLPAPERS : FLOORS, using = kind === "w" ? curWall(S.profile) : curFloor(S.profile);
+    return `<div class="carousel">${list.map(([id, n, cost, lv]) => { const own = ownsSkin(kind, id), use = using === id;
+      return `<button class="item" data-skin="${kind}:${id}" ${!own && (lv || cost > b) ? "disabled" : ""} aria-label="${esc(n)}${use ? ", in use" : ""}">${skinThumb(kind, id)}<small>${esc(n)}</small><b>${use ? "✓ In use" : own ? "Use" : lv ? `Level ${lv}` : `🪙 ${cost}`}</b></button>`; }).join("")}</div>`; };
   const draw = s => {
-    s.querySelector(".shopbody").innerHTML = `<div class="carousel">${items(cur).map(([id, n, price]) => `<button class="item" data-buy="${esc(id)}" data-cost="${price}" ${price > b ? "disabled" : ""} aria-label="${esc(n)}, ${price ? price + " soles" : "free"}">${thumb(id, spot)}<small>${esc(n)}</small><b>${price ? "🪙 " + price : "Free"}</b></button>`).join("")}</div>
+    s.querySelector(".shopbody").innerHTML = cur === "walls" ? skins("w") + `<p class="small">New walls unlock free at levels 3 and 4. Bought ones are yours to swap any time.</p>` : cur === "floors" ? skins("f") + `<p class="small">Stone unlocks free at level 2, wood planks at level 7.</p>` :
+      `<div class="carousel">${items(cur).map(([id, n, price]) => `<button class="item" data-buy="${esc(id)}" data-cost="${price}" ${price > b ? "disabled" : ""} aria-label="${esc(n)}, ${price ? price + " soles" : "free"}">${thumb(id, spot)}<small>${esc(n)}</small><b>${price ? "🪙 " + price : "Free"}</b></button>`).join("")}</div>
       ${cur === "limited" ? `<p class="small">${esc(season.name)} items are only here for ${season.daysLeft} more day${season.daysLeft > 1 ? "s" : ""}. Yours to keep after.</p>` : cur === "free" ? `<p class="small">You get a free pick for every goal you finish and every level you reach.</p>` : ""}`;
     s.querySelectorAll("[data-shop]").forEach(x => { x.classList.toggle("on", x.dataset.shop === cur); x.setAttribute("aria-selected", x.dataset.shop === cur); });
     s.querySelectorAll("[data-buy]").forEach(x => x.onclick = () => { closeSheet(); cb ? cb(x.dataset.buy, +x.dataset.cost) : place(x.dataset.buy, +x.dataset.cost, spot); });
+    s.querySelectorAll("[data-skin]").forEach(x => x.onclick = () => useSkin(x.dataset.skin, s, draw));
   };
-  sheet(`<h3>${cb ? "Add to the common room" : spot === "in" ? "Furnish your casita" : "Decorate your planet"}</h3><p class="small">🪙 ${b} soles${free ? ` · 🎁 ${free} free pick${free > 1 ? "s" : ""}` : ""}</p>
+  sheet(`<h3>${cb ? "Add to the common room" : spot === "in" ? "Decorate your casita" : "Decorate your planet"}</h3><p class="small">🪙 <span class="shopbal">${b}</span> soles${free ? ` · 🎁 ${free} free pick${free > 1 ? "s" : ""}` : ""}</p>
     <div class="chips scroll" role="tablist">${tabs.map(([k, n]) => `<button class="chip" role="tab" data-shop="${k}">${n}</button>`).join("")}</div><div class="shopbody"></div>
     ${!cb && placed.length && spot === "out" ? `<h3>On your planet</h3><div class="placed">${placed.map(i => `<button class="item sm2" data-away="${i.id}" aria-label="Put away ${esc(itemName(i.item))}">${thumb(i.item, "out")}<small>Put away</small></button>`).join("")}</div>` : ""}`, s => {
     s.querySelectorAll("[data-shop]").forEach(x => x.onclick = () => { cur = x.dataset.shop; draw(s); });
@@ -389,14 +491,26 @@ function openShop(where) {
     draw(s);
   });
 }
+async function useSkin(key, s, draw) {
+  const [kind, id] = key.split(":"), list = kind === "w" ? WALLPAPERS : FLOORS, x = skinOf(list, id); if (!x) return;
+  if (!ownsSkin(kind, id)) {
+    if (x[2] > balance()) return toast("Not enough soles yet");
+    const { data, error } = await sb.from("house_items").insert({ user_id: S.user.id, item: key, cost: x[2], spot: "own", x: 0, y: 0 }).select().single();
+    if (error) return toast("Couldn't buy it. Try again."); S.house.push(data); celebrate(`${x[1]} is yours! 🎨`);
+  }
+  const col = kind === "w" ? "wallpaper" : "flooring"; S.profile[col] = id;
+  await sb.from("profiles").update({ [col]: id }).eq("id", S.user.id);
+  const bal = s.querySelector(".shopbal"); if (bal) bal.textContent = balance();
+  draw(s); refreshTop(); if (S.inside) renderInside();
+}
 async function place(id, cost, spot) {
-  const wall = isWall(id);
-  const { data, error } = await sb.from("house_items").insert({ user_id: S.user.id, item: id, cost, spot, x: spot === "in" ? 20 + Math.random() * 55 : 50, y: spot === "in" ? (wall ? 18 + Math.random() * 10 : 58 + Math.random() * 14) : 50 }).select().single();
+  let pos = { x: 50, y: 50, rot: 0 };
+  if (spot === "in") { const N = roomSize(S.profile.level), placed = fitGrid(S.house.filter(i => i.spot === "in").map(i => ({ ...i })), N); pos = freeSpot(placed, N, id); if (!pos) return toast("Your casita is full! Put something away, or level up for a bigger room."); }
+  const { data, error } = await sb.from("house_items").insert({ user_id: S.user.id, item: id, cost, spot, ...pos }).select().single();
   if (error) return toast("Couldn't place it. Try again.");
-  S.house.push(data); if (spot === "in") S.edit = true; renderShell();
+  S.house.push(data); if (spot === "in") { S.inside = true; S.edit = true; } renderShell();
   toast(spot === "in" ? `${itemName(id)} moved in! Drag it where you like.` : `${itemName(id)} is on your planet 🪐`);
 }
-
 // ---------- quests ----------
 const ring = (pct, color) => `<svg class="ring" viewBox="0 0 36 36" aria-hidden="true"><circle cx="18" cy="18" r="15" fill="none" stroke="rgba(0,0,0,.08)" stroke-width="4"/><circle cx="18" cy="18" r="15" fill="none" stroke="${color}" stroke-width="4" stroke-linecap="round" stroke-dasharray="${(pct * 94.2 / 100).toFixed(1)} 94.2" transform="rotate(-90 18 18)"/></svg>`;
 function catsList() {
@@ -672,10 +786,10 @@ async function visit(uid) {
   let inside = false;
   const draw = s => {
     s.querySelector(".vscene").innerHTML = inside
-      ? roomHTML({ id: "visitRoom", level: f.level || 1, items: (items || []).filter(i => i.spot === "in"), editable: false, animals: [{ kind: f.animal, x: 6 }] })
-      : `<div class="scene sm" style="background:${skyCSS(tod(f.vibe))}">${planetSVG({ level: f.level || 1, pct: (f.goal_pct || 0) / 100, cats: pots, animal: f.animal, svgOf: animalSVG, items: (items || []).filter(i => i.spot !== "in").map(i => i.item), t: tod(f.vibe), care: away >= 14 ? 2 : away >= 7 ? 1 : 0, peru: f.region === "andes", flag: r.flag || "", caption: `${f.display_name}'s planet · level ${f.level || 1}`, label: `${f.display_name}'s planet` })}</div>`;
+      ? `<div class="isoroom" id="visitRoom"></div>`
+      : `<div class="scene sm" style="background:${skyCSS(tod(f.vibe))}">${planetSVG({ level: f.level || 1, pct: (f.goal_pct || 0) / 100, cats: pots, animal: f.animal, svgOf: animalSVG, items: (items || []).filter(i => !i.spot || i.spot === "out").map(i => i.item), t: tod(f.vibe), care: away >= 14 ? 2 : away >= 7 ? 1 : 0, peru: f.region === "andes", flag: r.flag || "", caption: `${f.display_name}'s planet · level ${f.level || 1}`, label: `${f.display_name}'s planet` })}</div>`;
     s.querySelector("#peek").textContent = inside ? "🪐 Back outside" : "🏠 Peek inside";
-    s.querySelectorAll("#visitRoom .deco").forEach(d => d.onclick = () => toast(`${itemName(items.find(i => i.id === d.dataset.id)?.item)} 💛`));
+    const vr = s.querySelector("#visitRoom"); if (vr) mountIsoRoom(vr, { N: roomSize(f.level || 1), wall: f.wallpaper || bestFree(WALLPAPERS, f.level || 1)[0], floor: f.flooring || bestFree(FLOORS, f.level || 1)[0], items: (items || []).filter(i => i.spot === "in").map(i => ({ ...i })), petKind: f.animal, editable: false, label: `Inside ${f.display_name}'s casita`, tap: it => toast(`${itemName(it.item)} 💛`) });
   };
   sheet(`<h3>${esc(f.display_name)}'s place</h3><p class="small">${esc(f.animal_name)} the ${esc(aLabel(f.animal).toLowerCase())} · ${r.flag || ""} ${esc(r.name || "")} · ${activeLabel(f.last_active)}</p>
     <div class="vscene"></div>
@@ -714,6 +828,7 @@ function subscribeLive() {
 }
 
 // ---------- common room ----------
+const ROOM_N = 7;
 async function renderRoom() {
   if (!S.rooms.length) {
     $("#view").innerHTML = `<section class="pad"><h2>Common room</h2><p class="sub">A shared casita for you and your buddies. Everyone furnishes it with the soles they earn from their goals.</p>
@@ -741,7 +856,6 @@ async function renderRoom() {
 }
 function drawRoom() {
   const r = S.room, n = S.roomMembers.length;
-  const animals = S.roomMembers.slice(0, 6).map((m, i) => ({ kind: m.animal, x: 2 + i * 14, label: m.id === S.user.id ? "You" : m.display_name }));
   const mine = S.roomItems.filter(i => i.user_id === S.user.id).length;
   const roomFeed = S.feed.filter(a => a.room_id === r.id).slice(0, 12);
   const invitable = S.friends.filter(f => !S.roomMembers.some(m => m.id === f.id));
@@ -749,9 +863,9 @@ function drawRoom() {
   v.innerHTML = `<section class="pad">
     ${S.rooms.length > 1 ? `<div class="chips">${S.rooms.map(x => `<button class="chip ${x.id === r.id ? "on" : ""}" data-room="${x.id}">${esc(x.name)}</button>`).join("")}</div>` : ""}
     <h2>${esc(r.name)}</h2>
-    ${roomHTML({ id: "roomScene", level: 6, editable: S.edit, items: S.roomItems.map(i => ({ ...i, by: i.user_id === S.user.id ? "you" : S.people[i.user_id]?.display_name })), animals })}
+    <div class="isoroom" id="roomScene"></div>
     <p class="small">${S.roomItems.length} decorations · ${mine} from you · ${n} ${n === 1 ? "member" : "members"}</p>
-    <div class="row2"><button class="btn" id="contrib">🎁 Add a decoration</button><button class="btn ghost" id="editR">${S.edit ? "✓ Done moving" : "✋ Move mine"}</button></div>
+    <div class="row2"><button class="btn" id="contrib">🎁 Add furniture</button><button class="btn ghost" id="editR">${S.edit ? "✓ Done moving" : "✋ Move mine"}</button></div>
     <h3>Who's here</h3><div class="members">${S.roomMembers.map(m => `<span>${animalSVG(m.animal)}${esc(m.id === S.user.id ? "You" : m.display_name)}</span>`).join("")}</div>
     ${invitable.length ? `<form id="inv" class="row"><select id="invS" aria-label="Buddy to invite">${invitable.map(f => `<option value="${f.id}">${esc(f.display_name)}</option>`).join("")}</select><button class="btn sm">Invite</button></form>` : S.friends.length ? "" : `<p class="small">Add buddies in the Buddies tab, then invite them here.</p>`}
     <h3>Room activity</h3>${roomFeed.length ? roomFeed.map(feedRow).join("") : `<p class="small">Contributions show up here.</p>`}
@@ -759,7 +873,8 @@ function drawRoom() {
   </section>`;
   app.querySelectorAll("[data-room]").forEach(b => b.onclick = () => { S.room = S.rooms.find(x => x.id === b.dataset.room); S.edit = false; renderShell(); });
   $("#contrib").onclick = () => openShop(async (emoji, cost) => {
-    const { data, error } = await sb.from("room_items").insert({ room_id: r.id, user_id: S.user.id, item: emoji, cost, x: 20 + Math.random() * 60, y: isWall(emoji) ? 20 + Math.random() * 10 : 58 + Math.random() * 14 }).select().single();
+    const pos = freeSpot(fitGrid(S.roomItems.map(i => ({ ...i })), ROOM_N), ROOM_N, emoji); if (!pos) return toast("The room is full! Someone needs to take something back first.");
+    const { data, error } = await sb.from("room_items").insert({ room_id: r.id, user_id: S.user.id, item: emoji, cost, ...pos }).select().single();
     if (error) return toast("Couldn't add it. Try again.");
     S.myRoomSpend += cost; if (!S.roomItems.some(i => i.id === data.id)) S.roomItems.push(data);
     log("room", `added a ${itemName(emoji).toLowerCase()} to ${r.name}`, r.id).then(async () => { const { data: a } = await sb.from("activity").select("*").order("created_at", { ascending: false }).limit(40); S.feed = a || S.feed; drawRoom(); });
@@ -775,14 +890,16 @@ function drawRoom() {
   };
   $("#newRoom2").onclick = () => { const keep = S.rooms; S.rooms = []; renderRoom(); S.rooms = keep; };
   $("#leave").onclick = async () => { if (!confirm(`Leave ${r.name}? Your decorations stay for everyone else.`)) return; await sb.from("room_members").delete().eq("room_id", r.id).eq("user_id", S.user.id); S.rooms = S.rooms.filter(x => x.id !== r.id); S.room = null; renderShell(); };
-  makeDraggable($("#roomScene"), async (id, x, y) => {
-    const it = S.roomItems.find(i => i.id === id); if (it.user_id !== S.user.id) { drawRoom(); return toast("You can only move your own decorations"); }
-    Object.assign(it, { x, y }); await sb.from("room_items").update({ x, y }).eq("id", id);
-  }, id => {
-    const it = S.roomItems.find(i => i.id === id), mine = it.user_id === S.user.id;
-    sheet(`<h3>${esc(itemName(it.item))}</h3><p>Added by ${esc(mine ? "you" : S.people[it.user_id]?.display_name || "a buddy")} · ${ago(it.created_at)}</p>${mine ? `<div class="row2"><button class="btn ghost" data-close>Keep it</button><button class="btn" id="take">Take it back (+${it.cost})</button></div>` : `<button class="btn wide" data-close>Love it 💛</button>`}`, s => {
-      const t = s.querySelector("#take"); if (t) t.onclick = async () => { await sb.from("room_items").delete().eq("id", id); S.roomItems = S.roomItems.filter(i => i.id !== id); S.myRoomSpend -= it.cost; closeSheet(); refreshTop(); drawRoom(); };
-    });
+  mountIsoRoom($("#roomScene"), { N: ROOM_N, wall: "white", floor: "wood", items: S.roomItems, petKind: S.profile.animal, petPos: S.roomPetPos,
+    others: S.roomMembers.filter(m => m.id !== S.user.id).slice(0, 6).map(m => ({ kind: m.animal, label: m.display_name })), editable: S.edit, label: `${r.name}, the common room`,
+    canEdit: it => it.user_id === S.user.id,
+    save: async (it, patch) => { if (it.user_id !== S.user.id) return; Object.assign(it, patch); await sb.from("room_items").update(patch).eq("id", it.id); },
+    remove: it => roomItemSheet(it), tap: it => roomItemSheet(it) });
+}
+function roomItemSheet(it) {
+  const mine = it.user_id === S.user.id;
+  sheet(`<h3>${esc(itemName(it.item))}</h3><p>Added by ${esc(mine ? "you" : S.people[it.user_id]?.display_name || "a buddy")} · ${ago(it.created_at)}</p>${mine ? `<div class="row2"><button class="btn ghost" data-close>Keep it</button><button class="btn" id="take">Take it back (+${it.cost})</button></div>` : `<button class="btn wide" data-close>Love it 💛</button>`}`, s => {
+    const t = s.querySelector("#take"); if (t) t.onclick = async () => { await sb.from("room_items").delete().eq("id", it.id); S.roomItems = S.roomItems.filter(i => i.id !== it.id); S.myRoomSpend -= it.cost; closeSheet(); refreshTop(); drawRoom(); };
   });
 }
 function subscribeRoom(roomId) {
@@ -792,7 +909,7 @@ function subscribeRoom(roomId) {
     if (p.eventType === "INSERT" && !S.roomItems.some(i => i.id === p.new.id)) S.roomItems.push(p.new);
     if (p.eventType === "UPDATE") { const i = S.roomItems.find(x => x.id === p.new.id); if (i && p.new.user_id !== S.user.id) Object.assign(i, p.new); }
     if (p.eventType === "DELETE") S.roomItems = S.roomItems.filter(i => i.id !== p.old.id);
-    if (!document.querySelector(".deco.dragging")) drawRoom();
+    if (!document.querySelector(".isosvg.editing")) drawRoom();
   }).subscribe();
 }
 
