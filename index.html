@@ -171,6 +171,17 @@ body:not(.day) .ipet .emote{fill:#FFE066}.ipet .lbl{font-size:10px;font-weight:8
 .hop{animation:hop2 .6s cubic-bezier(.3,1.6,.5,1)}@keyframes hop2{40%{transform:translateY(-18px)}}
 .isotool{display:flex;flex-wrap:wrap;align-items:center;gap:8px;background:var(--card);border-radius:18px;padding:8px 12px;margin:6px 8px;box-shadow:0 4px 0 rgba(0,0,0,.18)}.isotool b{flex:1 1 100%;font-family:Fredoka,sans-serif;font-weight:600}.isotool .btn{flex:1}
 .skin{width:76px;height:64px}.skin svg{width:100%;height:100%}
+
+/* town square + treehouse */
+.seg{display:flex;background:var(--card);border-radius:999px;padding:4px;gap:4px;margin:8px 0;box-shadow:0 3px 0 rgba(0,0,0,.15)}.seg button{flex:1;border:0;background:none;color:var(--ink);font-weight:800;border-radius:999px;padding:9px 10px;min-height:42px}.seg button[aria-selected=true]{background:#FFB400;color:#2B1B3D}
+.isosvg .fixed[data-feature]{cursor:pointer}.isosvg .fixed[data-feature]:focus{outline:none}.isosvg .fixed[data-feature]:focus-visible{filter:drop-shadow(0 0 4px #E6007E)}
+.bfloat{animation:bfl 4s ease-in-out infinite}@keyframes bfl{50%{transform:translateY(-6px)}}
+.flame{animation:flk .9s ease-in-out infinite alternate}@keyframes flk{to{opacity:.85;filter:brightness(1.15)}}
+.ipet .bub2 text{font-size:10px;font-weight:800;fill:#2B1B3D}
+.fire h3,.card .lh2 h3{margin:0}.fire b{font-family:Fredoka,sans-serif;font-weight:600}
+.feat{display:grid;grid-template-columns:1fr 1fr;gap:10px;margin:10px 0}.fcard{background:var(--card);color:var(--ink);border:0;border-radius:20px;padding:12px;text-align:left;box-shadow:0 4px 0 rgba(0,0,0,.18);display:flex;flex-direction:column;gap:2px;min-height:96px}.fcard span{font-size:26px}.fcard b{font-family:Fredoka,sans-serif;font-weight:600;font-size:17px}.fcard small{color:var(--soft)}
+.pact{display:flex;gap:10px;align-items:flex-start;background:#FFF7C2;color:#2B1B3D;border-radius:6px;padding:10px 12px;margin:8px 0;box-shadow:0 3px 0 rgba(0,0,0,.12);transform:rotate(-.6deg)}.pact:nth-child(even){background:#FFE3EE;transform:rotate(.6deg)}.pact svg{width:38px;height:38px;flex:none}.pact p{margin:2px 0 0}
+.award{display:flex;gap:12px;align-items:center;background:var(--card);border-radius:16px;padding:10px 14px;margin:8px 0}.award span{font-size:28px}.award small{display:block;color:var(--soft)}
 @media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
 </style>
 </head>

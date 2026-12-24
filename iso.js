@@ -1,3 +1,4 @@
+import { addonSVG, ADDONS } from "./globe.js";
 // Isometric "diorama" rooms for Mi Pachi: floating room box, chunky furniture, wallpapers, floors.
 // Grid coordinates: a runs right-down, b runs left-down, z is height. Tiles are 64x32 on screen.
 export const TW = 32, TH = 16, WALL_H = 112;
@@ -73,7 +74,8 @@ export const actionOf = id => F(id)?.[7] || null;
 // a floor piece at grid origin (top corner of its footprint)
 function floorPiece(id, rot) {
   const f = F(id);
-  const body = f ? f[6]() : (() => { const [x, y] = C(.5, .5); return `<ellipse cx="${x}" cy="${y}" rx="20" ry="9" fill="#2B1B3D" opacity=".15"/><text x="${x}" y="${y - 3}" text-anchor="middle" font-size="38">${id}</text>`; })();
+  const isAdd = !f && ADDONS.some(a => a[0] === id);
+  const body = f ? f[6]() : isAdd ? (() => { const [x, y] = C(.5, .5); return `<ellipse cx="${x}" cy="${y}" rx="24" ry="10" fill="#2B1B3D" opacity=".14"/><g transform="translate(${x} ${y}) scale(.5)">${addonSVG(id)}</g>`; })() : (() => { const [x, y] = C(.5, .5); return `<ellipse cx="${x}" cy="${y}" rx="20" ry="9" fill="#2B1B3D" opacity=".15"/><text x="${x}" y="${y - 3}" text-anchor="middle" font-size="38">${id}</text>`; })();
   return rot ? `<g transform="scale(-1 1)">${body}</g>` : body;
 }
 // a wall piece: side 0 = left wall (a=0), side 1 = right wall (b=0), slot along that wall
@@ -148,7 +150,7 @@ export function isoRoomSVG(o) {
   const N = o.N, H = WALL_H, uid = "r" + Math.random().toString(36).slice(2, 7);
   const wp = skinOf(WALLPAPERS, o.wall) || WALLPAPERS[0], fl = skinOf(FLOORS, o.floor) || FLOORS[0], { door, win } = windowAndDoor(N, o.t);
   const wl = uid + "wl", wr = uid + "wr";
-  const walls = `<defs>${wallPattern(wl, wp, 0)}${wallPattern(wr, wp, 1)}</defs>` +
+  const walls = o.outdoor ? outdoorGround(N, o.outdoor) : `<defs>${wallPattern(wl, wp, 0)}${wallPattern(wr, wp, 1)}</defs>` +
     poly([[0, N, -16], [N, N, -16], [N, N, 0], [0, N, 0]], shade(fl[4], .62)) + poly([[N, 0, -16], [N, N, -16], [N, N, 0], [N, 0, 0]], shade(fl[4], .5)) +
     poly([[-.22, -.22, 0], [-.22, N, 0], [-.22, N, H], [-.22, -.22, H]], shade(wp[4], .55)) +
     poly([[0, 0, 0], [0, N, 0], [0, N, H], [0, 0, H]], `url(#${wl})`) + poly([[0, 0, 0], [N, 0, 0], [N, 0, H], [0, 0, H]], `url(#${wr})`) + poly([[0, 0, 0], [N, 0, 0], [N, 0, H], [0, 0, H]], "#000", 'opacity=".07"') +
@@ -165,29 +167,40 @@ export function isoRoomSVG(o) {
     const hi = o.sel === it.id ? flat(0, 0, w, d, .6, "#FFB400", 'opacity=".55"') : "";
     const kk = kind === "rug" ? -.5 : it.x + it.y + w + d; things.push({ k: kk, html: `<g data-k="${kk}" class="it${o.sel === it.id ? " sel" : ""}${it.mine === false ? " theirs" : ""}" data-id="${it.id}" transform="translate(${f1(x)} ${f1(y)})">${hi}${floorPiece(it.item, it.rot)}</g>` });
   }
+  for (const fx of o.fixed || []) things.push({ k: fx.k, html: `<g data-k="${fx.k}" class="fixed"${fx.feature ? ` data-feature="${fx.feature}" role="button" tabindex="0" aria-label="${fx.label || fx.feature}"` : ""}>${fx.html}</g>` });
   for (const a of [o.pet, ...(o.others || [])].filter(Boolean)) {
     const [x, y] = P(a.a + .5, a.b + .5, a.z || 0);
-    const pk = a.a + a.b + 1.6 + (a.z ? 1 : 0); things.push({ k: pk, html: `<g data-k="${pk}" class="ipet${a === o.pet ? " me" : ""}" data-pet="${a === o.pet ? 1 : 0}" style="transform:translate(${f1(x)}px,${f1(y)}px)"><g class="face"${a.flip ? ' style="transform:scale(-1,1)"' : ""}><g class="bob">${a.html}</g></g>${a.label ? `<text class="lbl" x="0" y="12" text-anchor="middle">${a.label}</text>` : ""}<text class="emote" x="14" y="-58"></text></g>` });
+    const pk = a.a + a.b + 1.6 + (a.z ? 1 : 0); things.push({ k: pk, html: `<g data-k="${pk}" class="ipet${a === o.pet ? " me" : ""}" data-pet="${a === o.pet ? 1 : 0}" style="transform:translate(${f1(x)}px,${f1(y)}px)"><g class="face"${a.flip ? ' style="transform:scale(-1,1)"' : ""}><g class="bob">${a.html}</g></g>${a.label ? `<text class="lbl" x="0" y="12" text-anchor="middle">${a.label}</text>` : ""}${a.bubble ? `<g class="bub2"><rect x="${-a.bubble.length * 3.1 - 8}" y="-92" width="${a.bubble.length * 6.2 + 16}" height="20" rx="10" fill="#fff" stroke="#2B1B3D" stroke-opacity=".18"/><text x="0" y="-78" text-anchor="middle">${a.bubble}</text></g>` : ""}<text class="emote" x="14" y="-58">${a.say || (a.sleep ? "z z" : "")}</text></g>` });
   }
   things.sort((p, q) => p.k - q.k);
-  const W = 64 * N + 60, top = -H - 26, ht = H + 32 * N + 60;
+  const hr = o.headroom || 0, W = 64 * N + 60, top = -H - 26 - hr, ht = H + 32 * N + 60 + hr;
   return `<svg viewBox="${-32 * N - 30} ${top} ${W} ${ht}" class="isosvg" xmlns="http://www.w3.org/2000/svg" role="img" aria-label="${o.label || "Inside the casita"}">
-    <ellipse cx="0" cy="${16 * N + 26}" rx="${34 * N}" ry="${9 * N}" fill="#2B1B3D" opacity=".12"/>${walls}${floorTiles(N, fl)}${grid}<g class="things">${things.map(t => t.html).join("")}</g></svg>`;
+    <ellipse cx="0" cy="${16 * N + 26}" rx="${34 * N}" ry="${9 * N}" fill="#2B1B3D" opacity=".12"/>${walls}${o.outdoor ? "" : floorTiles(N, fl)}${grid}<g class="things">${things.map(t => t.html).join("")}</g></svg>`;
 }
 export { wallPiece, floorPiece };
 // grid helpers
-export function blocked(items, N, id, x, y, rot, skipId) {
+export function blocked(items, N, id, x, y, rot, skipId, mask) {
   const f = F(id), kind = f ? f[3] : "floor"; if (kind === "wall") return false;
   const [w, d] = foot(id, rot); if (x < 0 || y < 0 || x + w > N || y + d > N) return true;
+  if (mask) for (let i = x; i < x + w; i++) for (let j = y; j < y + d; j++) if (mask.has(i + "," + j)) return true;
   return items.some(o => { if (o.id === skipId) return false; const g = F(o.item), k = g ? g[3] : "floor"; if (k === "wall" || (k === "rug") !== (kind === "rug")) return false; const [ow, od] = foot(o.item, o.rot); return x < o.x + ow && o.x < x + w && y < o.y + od && o.y < y + d; });
 }
-export function freeSpot(items, N, id, rot = 0) {
-  if (F(id)?.[3] === "wall") { const { di, wi } = windowAndDoor(N, "day"); for (let s = 0; s < N; s++) for (const side of [0, 1]) { if ((side === 0 && s === di) || (side === 1 && s === wi)) continue; if (!items.some(o => F(o.item)?.[3] === "wall" && o.x === s && (o.y ? 1 : 0) === side)) return { x: s, y: side, rot: 0 }; } return null; }
-  for (const r of [rot, 1 - rot]) for (let s = 0; s <= 2 * N; s++) for (let x = 0; x <= s; x++) { const y = s - x; if (!blocked(items, N, id, x, y, r)) return { x, y, rot: r }; }
+export function freeSpot(items, N, id, rot = 0, mask) {
+  if (F(id)?.[3] === "wall") { const { di, wi } = windowAndDoor(N, "day"); for (let s = 0; s < N; s++) for (const side of [0, 1]) { if ((side === 0 && s === di) || (side === 1 && s === wi) || mask?.has(`w${side}:${s}`)) continue; if (!items.some(o => F(o.item)?.[3] === "wall" && o.x === s && (o.y ? 1 : 0) === side)) return { x: s, y: side, rot: 0 }; } return null; }
+  for (const r of [rot, 1 - rot]) for (let s = 0; s <= 2 * N; s++) for (let x = 0; x <= s; x++) { const y = s - x; if (!blocked(items, N, id, x, y, r, null, mask)) return { x, y, rot: r }; }
   return null;
 }
-export const wallSlotOK = (items, N, x, side, skipId) => { const { di, wi } = windowAndDoor(N, "day"); if (x < 0 || x >= N || (side === 0 && x === di) || (side === 1 && x === wi)) return false; return !items.some(o => o.id !== skipId && F(o.item)?.[3] === "wall" && o.x === x && (o.y ? 1 : 0) === side); };
+export const wallSlotOK = (items, N, x, side, skipId, mask) => { const { di, wi } = windowAndDoor(N, "day"); if (x < 0 || x >= N || (side === 0 && x === di) || (side === 1 && x === wi) || mask?.has(`w${side}:${x}`)) return false; return !items.some(o => o.id !== skipId && F(o.item)?.[3] === "wall" && o.x === x && (o.y ? 1 : 0) === side); };
 // tiles Pachi can stand on
-export function walkable(items, N) {
-  const out = []; for (let a = 0; a < N; a++) for (let b = 0; b < N; b++) if (!items.some(o => { const g = F(o.item); if (!g || g[3] === "wall" || g[3] === "rug") return !g && o.x === a && o.y === b; const [w, d] = foot(o.item, o.rot); return a >= o.x && a < o.x + w && b >= o.y && b < o.y + d; })) out.push([a, b]); return out;
+export function walkable(items, N, mask) {
+  const out = []; for (let a = 0; a < N; a++) for (let b = 0; b < N; b++) if (!mask?.has(a + "," + b) && !items.some(o => { const g = F(o.item); if (!g || g[3] === "wall" || g[3] === "rug") return !g && o.x === a && o.y === b; const [w, d] = foot(o.item, o.rot); return a >= o.x && a < o.x + w && b >= o.y && b < o.y + d; })) out.push([a, b]); return out;
 }
+
+// outdoor ground for the town square: grass slab with paths
+function outdoorGround(N, od) {
+  let s = flat(-.3, -.3, N + .3, N + .3, 0, "#7BD67A", 'stroke="#5FB35F" stroke-width="2"') + poly([[N + .3, -.3, 0], [N + .3, N + .3, 0], [N + .3, N + .3, -18], [N + .3, -.3, -18]], "#8B5A2B") + poly([[-.3, N + .3, 0], [N + .3, N + .3, 0], [N + .3, N + .3, -18], [-.3, N + .3, -18]], "#A0693A");
+  for (let i = 0; i < N; i++) for (let j = 0; j < N; j++) if ((i * 3 + j * 5) % 7 === 0) { const [x, y] = P(i + .5, j + .5, 0); s += `<path d="M${f1(x - 4)} ${f1(y)} q2 -7 4 0 q2 -8 4 0" fill="#5FB35F"/>`; }
+  for (const [a0, b0, a1, b1] of od.paths || []) s += flat(a0, b0, a1, b1, .3, "#E8D2B2");
+  return s;
+}
+export { flat, poly, OUT };
