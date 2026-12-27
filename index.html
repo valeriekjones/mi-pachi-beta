@@ -159,6 +159,7 @@ main section{padding:18px 0 40px}
 .pick .mini{border-radius:12px;overflow:hidden;aspect-ratio:400/220}.pick .mini svg{width:100%;height:100%}.place{display:block;font-size:11px;color:var(--soft);font-weight:700}
 .bigpet{width:140px;margin:0 auto}
 #toast{position:fixed;left:50%;bottom:calc(24px + env(safe-area-inset-bottom));transform:translate(-50%,20px);background:#2B1B3D;color:#fff;font-weight:800;padding:12px 18px;border-radius:16px;opacity:0;pointer-events:none;transition:.25s;z-index:60;max-width:90vw;text-align:center;box-shadow:0 4px 0 rgba(0,0,0,.25)}
+#net{position:fixed;left:50%;bottom:calc(10px + env(safe-area-inset-bottom));transform:translate(-50%,80px);background:#2B1B3D;color:#fff;font-weight:700;font-size:13px;line-height:1.35;padding:7px 14px;border-radius:999px;z-index:70;width:max-content;max-width:92vw;text-align:center;box-shadow:0 4px 14px rgba(0,0,0,.25);transition:transform .3s;pointer-events:none}#net.on{transform:translate(-50%,0)}#net.on~#toast{bottom:calc(54px + env(safe-area-inset-bottom))}body:has(#net.on) #app{padding-bottom:48px}
 #toast.on{opacity:1;transform:translate(-50%,0)}
 .confetti{position:fixed;inset:0;pointer-events:none;z-index:40}.confetti i{position:absolute;top:-10px;width:9px;height:14px;border-radius:3px;animation:cfall 1.8s ease-in forwards}@keyframes cfall{to{transform:translateY(105vh) rotate(540deg)}}
 
@@ -211,6 +212,7 @@ body:not(.day) .ipet .emote{fill:#FFE066}.ipet .lbl{font-size:10px;font-weight:8
 </head>
 <body>
 <div id="app"></div>
+<div id="net" role="status" aria-live="polite"></div>
 <div id="toast" role="status" aria-live="polite"></div>
 <script type="module" src="app.js"></script>
 </body>

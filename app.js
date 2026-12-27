@@ -1,4 +1,4 @@
-import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
+import { connect } from "./safe.js";
 import { CONFIG } from "./config.js";
 import { ANIMALS, ENVIRONMENTS, VIBES, DECOR, animalSVG, sceneSVG, houseSVG } from "./art.js";
 import { activeSeason, seasonItem } from "./seasons.js";
@@ -13,7 +13,12 @@ import { NEIGHBORS, outToday, vibeOf, insights, worldStory, question } from "./n
 const aLabel = k => (ANIMAL_INFO[k] || { label: "Buddy" }).label;
 const LESSON_PTS = 5, WEEK_PTS = 15;
 
-const sb = createClient(CONFIG.url, CONFIG.anonKey, { auth: { persistSession: true, autoRefreshToken: true, detectSessionInUrl: true } });
+const sb = connect(CONFIG, {
+  state: x => netPill(x),
+  sent: ({ lost }) => { if (lost) toast("One change couldn't be saved, so we put it back how it was."); catchUp(); },
+  back: () => catchUp(), refused: () => { toast("That didn't save, so we put it back how it was."); catchUp(); },
+  needsNet: () => toast("That one needs a connection. Try again when you're back."),
+});
 const $ = s => document.querySelector(s);
 const app = $("#app");
 const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
@@ -70,21 +75,41 @@ function readInvite() {
 async function useInvite() {
   const code = store.get(INVITE); if (!code) return null;
   const { data, error } = await sb.rpc("find_by_code", { code }); if (error) return null;
-  store.del(INVITE); const them = data && data[0]; if (!them) return null;
-  const { data: fr } = await sb.from("friendships").select("*"); const f = (fr || []).find(x => x.requester === them.id || x.addressee === them.id);
-  if (f && (f.status === "accepted" || f.requester === S.user.id)) return null;
+  const them = data && data[0]; if (!them) { store.del(INVITE); return null; }
+  const { data: fr, error: e1 } = await sb.from("friendships").select("*"); if (e1) return null; const f = fr.find(x => x.requester === them.id || x.addressee === them.id);
+  if (f && (f.status === "accepted" || f.requester === S.user.id)) { store.del(INVITE); return null; }
   const { error: e2 } = f ? await sb.from("friendships").update({ status: "accepted" }).eq("id", f.id) : await sb.from("friendships").insert({ requester: S.user.id, addressee: them.id });
+  if (!e2 || e2.code === "23505") store.del(INVITE);  // a dropped connection keeps the invite for next time
   return e2 ? null : { name: them.display_name, now: !!f };
 }
 
 async function start() {
   readInvite();
-  const { data } = await sb.auth.getSession();
+  const enter = u => { S.user = u; sb.user(u.id); boot(); };
+  const user = await sb.who();
   sb.auth.onAuthStateChange((ev, session) => {
-    if (ev === "SIGNED_IN" && !S.user && session) { S.user = session.user; boot(); }
-    if (ev === "SIGNED_OUT") { S.user = null; renderLogin(); }
+    if (ev === "SIGNED_IN" && !S.user && session) enter(session.user);
+    if (ev === "SIGNED_OUT") { S.user = null; S.loaded = false; sb.user(null); renderLogin(); }
   });
-  if (data.session) { S.user = data.session.user; boot(); } else renderLogin();
+  if (user) { if (!S.user) enter(user); } else if (!S.user) renderLogin();
+}
+
+// the little note that says what's happening with your changes when the connection drops
+function netPill({ offline, waiting }) {
+  const el = $("#net"); if (!el) return;
+  const text = !S.loaded || !offline && !waiting ? "" : !offline ? "Saving your changes…" : waiting ? "Offline. Your changes are safe on this phone." : "Offline. This is your last saved view.";
+  el.textContent = text; el.classList.toggle("on", !!text);
+}
+// back online: quietly bring everything up to date, without closing anything someone is in the middle of
+async function catchUp() {
+  if (!S.loaded || !await loadAll()) return;
+  const el = document.activeElement, typing = el && /^(INPUT|TEXTAREA|SELECT)$/.test(el.tagName) && el.type !== "checkbox";
+  if (!typing && !document.querySelector(".sheetbg, .deco.dragging") && !S.edit) renderShell();
+}
+function noConnection(again) {
+  app.innerHTML = `<main class="login"><div class="hero"><svg viewBox="-50 -175 120 180" aria-hidden="true">${pet(false, 0)}</svg></div>
+    <h1 style="font-size:30px">Can't reach Mi Pachi</h1><p class="sub">Your goals are safe. We just need a connection to open them on this phone.</p><button class="btn wide" id="tryNet">Try again</button></main>`;
+  $("#tryNet").onclick = again;
 }
 
 function renderLogin(email = "", mode = "signup") {
@@ -168,7 +193,10 @@ function accountSheet() {
     <button class="link danger" id="acOut">Sign out</button>`, s => {
     s.querySelector("#acKey").onclick = passcodeSheet;
     s.querySelector("#acPw").onsubmit = async e => { e.preventDefault(); const { error } = await sb.auth.updateUser({ password: s.querySelector("#np").value }); toast(error ? "Couldn't change it. Sign out and in, then try again." : "New password saved"); if (!error) closeSheet(); };
-    s.querySelector("#acOut").onclick = async () => { closeSheet(); await sb.auth.signOut(); location.reload(); };
+    s.querySelector("#acOut").onclick = async () => {
+      if (sb.waiting() && !await sb.flush() && !confirm("Some changes haven't been sent yet. They stay on this phone and will be sent the next time you sign in here. Sign out anyway?")) return;
+      closeSheet(); await sb.leave(); location.reload();
+    };
   });
 }
 
@@ -176,17 +204,21 @@ function accountSheet() {
 async function boot() {
   app.innerHTML = `<div class="loading"><svg viewBox="-50 -175 120 180" aria-hidden="true">${pet(false, 0)}</svg><p>Waking Pachi up…</p></div>`;
   const { data: p, error } = await sb.from("profiles").select("*").eq("id", S.user.id).single();
-  if (error || !p) { toast("Couldn't load your profile. Pull down to refresh."); return; }
+  if (error || !p) return noConnection(boot);
   S.profile = p; applyTheme(p);
   if (!p.onboarded) return renderOnboarding();
+  sb.keepChanges(true);
   const inv = await useInvite();
-  await loadAll(); renderShell();
+  if (!await loadAll()) return noConnection(boot);
+  renderShell();
   if (inv) toast(inv.now ? `You and ${inv.name} are buddies! 💛` : `Buddy request sent to ${inv.name} 💌`);
 }
 
-async function loadAll() {
-  const me = S.user.id;
-  const [c, g, s, h, ri, f, wk] = await Promise.all([
+// Answers true once everything is up to date. If the essentials can't be read, what's on screen stays exactly as it was.
+async function loadAll(again = 0) {
+  if (!S.user) return false;
+  const me = S.user.id, before = await sb.settled();
+  const [c, g, s, h, ri, f, wk, bd, pr, pf] = await Promise.all([
     sb.from("categories").select("*").order("sort"),
     sb.from("goals").select("*").order("sort"),
     sb.from("steps").select("*").order("sort"),
@@ -194,15 +226,21 @@ async function loadAll() {
     sb.from("room_items").select("cost").eq("user_id", me),
     sb.from("friendships").select("*"),
     sb.from("weeks").select("*").order("week", { ascending: false }),
+    sb.from("builds").select("amount").eq("user_id", me),
+    sb.from("practice").select("id,goal_id,day,created_at").order("day", { ascending: false }).limit(5000),
+    sb.from("profiles").select("*").eq("id", me).single(),
   ]);
-  S.weeks = wk.data || [];
-  S.cats = c.data || []; S.goals = g.data || []; S.steps = s.data || []; S.house = h.data || [];
-  S.myRoomSpend = (ri.data || []).reduce((a, i) => a + i.cost, 0);
-  const { data: mb } = await sb.from("builds").select("amount").eq("user_id", S.user.id);
-  S.myBuildSpend = (mb || []).reduce((a, b) => a + b.amount, 0);
-  const fr = f.data || [];
+  if ([c, g, s, h, ri, wk, bd, pr, pf].some(x => x.error) || S.user?.id !== me) return false;
+  if (sb.saves() !== before && again < 4) return loadAll(again + 1);  // something was ticked while we were reading, so read again instead of showing the older version
+  S.weeks = wk.data; S.cats = c.data; S.goals = g.data; S.steps = s.data; S.house = h.data; S.practice = pr.data; S.profile = pf.data;
+  S.myRoomSpend = ri.data.reduce((a, i) => a + i.cost, 0);
+  S.myBuildSpend = bd.data.reduce((a, b) => a + b.amount, 0);
+  S.loaded = true;
+  if (f.error) return true;
+  const fr = f.data;
   const ids = [...new Set(fr.flatMap(x => [x.requester, x.addressee]).filter(x => x !== me))];
   const { data: people } = ids.length ? await sb.from("profiles").select("id,display_name,animal,animal_name,environment,vibe,level,last_active,region,streak,goal_pct,week_steps,wallpaper,flooring").in("id", ids) : { data: [] };
+  if (!people) return true;
   const P = Object.fromEntries((people || []).map(x => [x.id, x]));
   S.friends = fr.filter(x => x.status === "accepted").map(x => ({ ...P[x.requester === me ? x.addressee : x.requester], fid: x.id })).filter(x => x.id);
   S.incoming = fr.filter(x => x.status === "pending" && x.addressee === me).map(x => ({ ...P[x.requester], fid: x.id })).filter(x => x.id);
@@ -211,22 +249,22 @@ async function loadAll() {
     sb.from("room_members").select("room_id, rooms(*)").eq("user_id", me),
     sb.from("activity").select("*").order("created_at", { ascending: false }).limit(40),
   ]);
-  S.rooms = (rm || []).map(x => x.rooms).filter(Boolean);
+  if (rm) S.rooms = rm.map(x => x.rooms).filter(Boolean);
   S.people = { ...P, [me]: S.profile };
-  S.feed = act || [];
+  S.feed = act || S.feed || [];
   const [{ data: nt }, { data: kd }] = await Promise.all([
     sb.from("notes").select("*").order("created_at", { ascending: false }).limit(40),
     S.feed.length ? sb.from("kudos").select("*").in("activity_id", S.feed.map(a => a.id)) : Promise.resolve({ data: [] }),
   ]);
-  S.notes = nt || []; S.kudos = kd || [];
-  const [{ data: pr }, { data: fd }, { data: gf }, { data: hk, error: hkE }] = await Promise.all([
-    sb.from("practice").select("id,goal_id,day,created_at").order("day", { ascending: false }).limit(5000),
+  S.notes = nt || S.notes || []; S.kudos = kd || S.kudos || [];
+  const [{ data: fd }, { data: gf }, { data: hk, error: hkE }] = await Promise.all([
     sb.from("finds").select("code,created_at").order("created_at"),
     sb.from("gifts").select("*").order("created_at", { ascending: false }).limit(100),
     sb.rpc("has_passcode"),
   ]);
-  S.practice = pr || []; S.finds = fd || []; S.gifts = gf || []; S.hasCode = hkE ? true : !!hk;
+  S.finds = fd || S.finds || []; S.gifts = gf || S.gifts || []; S.hasCode = hkE ? S.hasCode ?? true : !!hk;
   await syncLevel(); subscribeLive();
+  return true;
 }
 
 async function syncLevel() {
@@ -292,7 +330,7 @@ function renderOnboarding() {
 async function finishOnboarding(d) {
   const me = S.user.id, fail = () => { toast("Something went wrong saving. Try again."); $("#o_next").disabled = false; };
   // a retry after a dropped connection shouldn't leave doubles behind
-  await sb.from("goals").delete().eq("user_id", me); await sb.from("categories").delete().eq("user_id", me);
+  for (const t of ["goals", "categories"]) if ((await sb.from(t).delete().eq("user_id", me)).error) return fail();
   const [, emoji, color] = PRESET_CATS.find(c => c[0] === d.cat);
   const { data: cat, error } = await sb.from("categories").insert({ user_id: me, name: d.cat, emoji, color, sort: 0 }).select().single();
   if (error) return fail();
@@ -301,9 +339,10 @@ async function finishOnboarding(d) {
   const { error: e4 } = await sb.from("profiles").update(prof).eq("id", me);
   if (e4) return fail();
   await log("join", `moved to ${REGIONS[d.region].name} ${REGIONS[d.region].flag} with ${d.animal_name} the ${aLabel(d.animal).toLowerCase()}`);
-  S.profile = { ...S.profile, ...prof };
+  S.profile = { ...S.profile, ...prof }; sb.keepChanges(true);
   const inv = await useInvite();
-  await loadAll(); S.tab = "home"; renderShell(); scrollTo(0, 0);
+  if (!await loadAll()) return noConnection(boot);
+  S.tab = "home"; renderShell(); scrollTo(0, 0);
   celebrate(inv ? `Welcome home, ${d.display_name}! ${inv.now ? `You and ${inv.name} are buddies 💛` : `${inv.name} will get your buddy request 💌`}` : `Welcome home, ${d.display_name}! 🏡`);
   setTimeout(() => $("#welcome")?.scrollIntoView({ behavior: "smooth", block: "center" }), 900);
 }
@@ -1073,19 +1112,19 @@ function renderBuddies() {
   };
   $("#addF").onsubmit = async e => {
     e.preventDefault(); const code = $("#addC").value.trim().toUpperCase(); if (!code) return;
-    const { data } = await sb.rpc("find_by_code", { code });
+    const { data, error: e0 } = await sb.rpc("find_by_code", { code }); if (e0) return toast("Couldn't look that up. Check your connection and try again.");
     if (!data || !data.length) return toast("No one has that code. Double check it?");
     const them = data[0];
     if (them.id === S.user.id) return toast("That's your own code 😄");
     if (S.friends.some(f => f.id === them.id)) return toast(`You're already buddies with ${them.display_name}`);
     const back = S.incoming.find(f => f.id === them.id);
-    if (back) await sb.from("friendships").update({ status: "accepted" }).eq("id", back.fid);
-    else { const { error } = await sb.from("friendships").insert({ requester: S.user.id, addressee: them.id }); if (error) return toast("Request already sent 💌"); }
+    if (back) { const { error } = await sb.from("friendships").update({ status: "accepted" }).eq("id", back.fid); if (error) return toast("Couldn't connect you two. Try again."); }
+    else { const { error } = await sb.from("friendships").insert({ requester: S.user.id, addressee: them.id }); if (error) return toast(error.code === "23505" ? "Request already sent 💌" : "Couldn't send it. Try again."); }
     toast(back ? `You and ${them.display_name} are buddies! 💛` : `Request sent to ${them.display_name} 💌`);
     await loadAll(); renderShell();
   };
-  app.querySelectorAll("[data-accept]").forEach(b => b.onclick = async () => { await sb.from("friendships").update({ status: "accepted" }).eq("id", b.dataset.accept); await loadAll(); renderShell(); celebrate("New buddy! 💛"); });
-  app.querySelectorAll("[data-remove]").forEach(b => b.onclick = async () => { await sb.from("friendships").delete().eq("id", b.dataset.remove); await loadAll(); renderShell(); });
+  app.querySelectorAll("[data-accept]").forEach(b => b.onclick = async () => { b.disabled = true; const { error } = await sb.from("friendships").update({ status: "accepted" }).eq("id", b.dataset.accept); if (error) { b.disabled = false; return toast("Couldn't connect you two. Try again."); } await loadAll(); renderShell(); celebrate("New buddy! 💛"); });
+  app.querySelectorAll("[data-remove]").forEach(b => b.onclick = async () => { const { error } = await sb.from("friendships").delete().eq("id", b.dataset.remove); if (error) return toast("That didn't go through. Try again."); await loadAll(); renderShell(); });
   app.querySelectorAll("[data-visit]").forEach(b => b.onclick = () => visit(b.dataset.visit));
   app.querySelectorAll("[data-cheer],[data-reply]").forEach(b => b.onclick = () => noteSheet(b.dataset.cheer || b.dataset.reply, "cheer"));
   app.querySelectorAll("[data-nudge]").forEach(b => b.onclick = () => noteSheet(b.dataset.nudge, "nudge"));
@@ -1097,7 +1136,7 @@ function bindKudos(root = app) {
     const aid = b.dataset.kudo, e = b.dataset.e, a = S.feed.find(x => x.id === aid) || S.visitFeed?.find(x => x.id === aid);
     if (!a) return;
     const mine = S.kudos.find(k => k.activity_id === aid && k.emoji === e && k.from_user === S.user.id);
-    if (mine) { S.kudos = S.kudos.filter(k => k !== mine); await sb.from("kudos").delete().eq("id", mine.id); }
+    if (mine) { const { error } = await sb.from("kudos").delete().eq("id", mine.id); if (error) return; S.kudos = S.kudos.filter(k => k !== mine); }
     else {
       const { data, error } = await sb.from("kudos").insert({ activity_id: aid, from_user: S.user.id, to_user: a.user_id, emoji: e }).select().single();
       if (error) return toast("Couldn't send kudos. Try again.");
@@ -1152,7 +1191,7 @@ async function visit(uid) {
     s.querySelector("#vcheer").onclick = () => noteSheet(uid, "cheer");
     s.querySelector("#vnudge").onclick = () => noteSheet(uid, "nudge");
     bindKudos(s);
-    s.querySelector("#unfriend").onclick = async () => { if (!confirm(`Remove ${f.display_name} as a buddy?`)) return; await sb.from("friendships").delete().eq("id", f.fid); closeSheet(); await loadAll(); renderShell(); };
+    s.querySelector("#unfriend").onclick = async () => { if (!confirm(`Remove ${f.display_name} as a buddy?`)) return; const { error } = await sb.from("friendships").delete().eq("id", f.fid); if (error) return toast("That didn't go through. Try again."); closeSheet(); await loadAll(); renderShell(); };
   }, true);
 }
 
@@ -1406,6 +1445,6 @@ function celebrate(msg) {
 }
 
 addEventListener("keydown", e => { if (e.key === "Escape") closeSheet(); });
-document.addEventListener("visibilitychange", async () => { if (document.visibilityState === "visible" && S.profile?.onboarded) { await loadAll(); if (!document.querySelector(".sheetbg")) renderShell(); } });
+document.addEventListener("visibilitychange", async () => { if (document.visibilityState === "visible" && S.profile?.onboarded) { await catchUp(); } });
 if ("serviceWorker" in navigator) addEventListener("load", () => navigator.serviceWorker.register("sw.js", { updateViaCache: "none" }).catch(() => {}));
 start();
